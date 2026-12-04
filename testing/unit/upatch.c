@@ -952,6 +952,170 @@ static void configs_go_last_to_load_and_first_to_unload(void)
 	unit_tmpdir_leave(&tmp);
 }
 
+/* A BPF load with the name and one more signed section. */
+struct section_fixture {
+	struct upatch_header header;
+	__u8 signature[8];
+	__u8 insns[8];
+	char name[UPATCH_NAME_MAX];
+	__u8 section[sizeof(struct upatch_binary_id) + UPATCH_UPROBE_PATH_MAX +
+		     UPATCH_BUILD_ID_MAX];
+	struct upatch_signed_section dir[2];
+	struct upatch_signed_trailer trailer;
+};
+
+#define SECTION_DATA_OFF	offsetof(struct section_fixture, name)
+
+static void section_load(struct section_fixture *f, __u32 tag, const void *sec, __u32 len)
+{
+	memset(f, 0, sizeof(*f));
+	f->header.magic = cpu_to_le64(UPATCH_MAGIC);
+	f->header.version = cpu_to_le32(UPATCH_VERSION);
+	f->header.type = cpu_to_le32(UPATCH_TYPE_SIGNED_BPF);
+	memcpy(f->header.name, "fix", sizeof("fix"));
+	f->header.signature_off = cpu_to_le32(offsetof(struct section_fixture, signature));
+	f->header.signature_len = cpu_to_le32(sizeof(f->signature));
+	f->header.loader_insns_off = cpu_to_le32(offsetof(struct section_fixture, insns));
+	f->header.loader_insns_len = cpu_to_le32(sizeof(f->insns));
+	f->header.data_off = cpu_to_le32(SECTION_DATA_OFF);
+	f->header.data_len = cpu_to_le32(sizeof(*f) - SECTION_DATA_OFF);
+	memcpy(f->name, "fix", sizeof("fix"));
+	memcpy(f->section, sec, len);
+	f->dir[0].tag = cpu_to_le32(UPATCH_SECTION_NAME);
+	f->dir[0].len = cpu_to_le32(sizeof(f->name));
+	f->dir[1].tag = cpu_to_le32(tag);
+	f->dir[1].off = cpu_to_le32(offsetof(struct section_fixture, section) - SECTION_DATA_OFF);
+	f->dir[1].len = cpu_to_le32(len);
+	f->trailer.magic = cpu_to_le32(UPATCH_SIGNED_TRAILER_MAGIC);
+	f->trailer.version = cpu_to_le32(UPATCH_SIGNED_VERSION);
+	f->trailer.dir_off = cpu_to_le32(offsetof(struct section_fixture, dir) - SECTION_DATA_OFF);
+	f->trailer.nr_sections = cpu_to_le32(2);
+}
+
+static void bpf_load_carries_its_library(void)
+{
+	static const char so[] = "\177ELFlibrary";
+	struct section_fixture f;
+	const void *kept;
+	struct upatch u;
+	__u32 len = 0;
+
+	section_load(&f, UPATCH_SECTION_SO, so, sizeof(so));
+	ASSERT_EQ(upatch_open_memory(&f, sizeof(f), &u), 0);
+	kept = upatch_signed_so(&u, &len);
+	ASSERT_TRUE(kept);
+	EXPECT_UEQ(len, sizeof(so));
+	EXPECT_TRUE(!memcmp(kept, so, sizeof(so)));
+	EXPECT_TRUE(!upatch_signed_binary_id(&u));
+	upatch_close(&u);
+}
+
+static void empty_library_keeps_no_section(void)
+{
+	struct section_fixture f;
+	struct upatch u;
+	__u32 len = 1;
+
+	section_load(&f, UPATCH_SECTION_SO, "", 0);
+	if (upatch_open_memory(&f, sizeof(f), &u))
+		return;
+	EXPECT_TRUE(!upatch_signed_so(&u, &len));
+	EXPECT_UEQ(len, 0);
+	EXPECT_TRUE(!upatch_signed_name(&u));
+	upatch_close(&u);
+}
+
+/* A UPBI section and its length: path_len bytes of path, then the build ID. */
+static __u32 binary_id_section(__u8 *sec, const char *path, __u32 path_len, __u32 build_id_len)
+{
+	struct upatch_binary_id h = {
+		.path_len = cpu_to_le32(path_len),
+		.build_id_len = cpu_to_le32(build_id_len),
+	};
+
+	memcpy(sec, &h, sizeof(h));
+	memcpy(sec + sizeof(h), path, path_len);
+	memset(sec + sizeof(h) + path_len, 0xb1, build_id_len);
+	return (__u32)sizeof(h) + path_len + build_id_len;
+}
+
+/* Whether a file whose UPBI section is the len bytes at sec names a binary. */
+static bool binary_id_kept(const __u8 *sec, __u32 len)
+{
+	struct section_fixture f;
+	struct upatch u;
+	bool kept;
+
+	section_load(&f, UPATCH_SECTION_BINARY_ID, sec, len);
+	if (upatch_open_memory(&f, sizeof(f), &u))
+		return false;
+	kept = upatch_signed_binary_id(&u);
+	EXPECT_TRUE(kept == !!upatch_signed_name(&u));
+	upatch_close(&u);
+	return kept;
+}
+
+static bool binary_id_of(const char *path, __u32 path_len, __u32 build_id_len)
+{
+	__u8 sec[sizeof_field(struct section_fixture, section)];
+
+	return binary_id_kept(sec, binary_id_section(sec, path, path_len, build_id_len));
+}
+
+static void bpf_load_names_the_build_it_requires(void)
+{
+	__u8 sec[sizeof(struct upatch_binary_id) + 14 + 20];
+	const struct binary_id *id;
+	struct section_fixture f;
+	struct upatch u;
+	__u32 len = 1;
+
+	section_load(&f, UPATCH_SECTION_BINARY_ID, sec,
+		     binary_id_section(sec, "/lib/libc.so.6", 14, 20));
+	ASSERT_EQ(upatch_open_memory(&f, sizeof(f), &u), 0);
+	id = upatch_signed_binary_id(&u);
+	ASSERT_TRUE(id);
+	EXPECT_UEQ(id->path_len, 14);
+	EXPECT_TRUE(!memcmp(id->path, "/lib/libc.so.6", sizeof("/lib/libc.so.6") - 1));
+	EXPECT_UEQ(id->build_id_len, 20);
+	EXPECT_UEQ(id->build_id[0], 0xb1);
+	EXPECT_UEQ(id->build_id[19], 0xb1);
+	EXPECT_TRUE(!upatch_signed_so(&u, &len));
+	upatch_close(&u);
+}
+
+static void required_build_is_an_absolute_path_and_a_build_id(void)
+{
+	char longest[UPATCH_UPROBE_PATH_MAX];
+
+	EXPECT_TRUE(binary_id_of("/lib/libc.so.6", 14, 20));
+	EXPECT_FALSE(binary_id_of("lib/libc.so.6", 13, 20));
+	EXPECT_FALSE(binary_id_of("/lib/li\0c.so.6", 14, 20));
+	EXPECT_FALSE(binary_id_of("/lib/libc.so.6", 0, 20));
+	EXPECT_FALSE(binary_id_of("/lib/libc.so.6", 14, 0));
+	EXPECT_TRUE(binary_id_of("/lib/libc.so.6", 14, UPATCH_BUILD_ID_MAX));
+	EXPECT_FALSE(binary_id_of("/lib/libc.so.6", 14, UPATCH_BUILD_ID_MAX + 1));
+
+	memset(longest, 'p', sizeof(longest));
+	longest[0] = '/';
+	EXPECT_TRUE(binary_id_of(longest, UPATCH_UPROBE_PATH_MAX - 1, 20));
+	EXPECT_FALSE(binary_id_of(longest, UPATCH_UPROBE_PATH_MAX, 20));
+}
+
+static void required_build_fills_its_section(void)
+{
+	__u8 sec[sizeof(struct upatch_binary_id) + 14 + 20 + 1];
+	__u32 len;
+
+	len = binary_id_section(sec, "/lib/libc.so.6", 14, 20);
+	sec[len] = 0;
+	EXPECT_TRUE(binary_id_kept(sec, len));
+	EXPECT_FALSE(binary_id_kept(sec, len + 1));
+	EXPECT_FALSE(binary_id_kept(sec, len - 1));
+	EXPECT_FALSE(binary_id_kept(sec, sizeof(struct upatch_binary_id)));
+	EXPECT_FALSE(binary_id_kept(sec, sizeof(struct upatch_binary_id) - 1));
+}
+
 static const struct unit_case cases[] = {
 	UNIT_CASE(prog_specs_take_the_signed_counts),
 	UNIT_CASE(prog_specs_refuse_another_header_count),
@@ -985,6 +1149,11 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(config_binding_names_a_upatch_and_a_pinned_map),
 	UNIT_CASE(config_section_names_its_own_map_and_no_program),
 	UNIT_CASE(configs_go_last_to_load_and_first_to_unload),
+	UNIT_CASE(bpf_load_carries_its_library),
+	UNIT_CASE(empty_library_keeps_no_section),
+	UNIT_CASE(bpf_load_names_the_build_it_requires),
+	UNIT_CASE(required_build_is_an_absolute_path_and_a_build_id),
+	UNIT_CASE(required_build_fills_its_section),
 	{}
 };
 
