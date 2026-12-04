@@ -43,6 +43,18 @@ static void join_is_dir_slash_name(void)
 	EXPECT_STREQ(out, "");
 }
 
+static void so_path_is_the_upatch_directory_and_its_library(void)
+{
+	char out[sizeof(UPATCH_SO_DIR "/fix/libfix.so.1")];
+
+	ASSERT_EQ(upatch_so_path(out, sizeof(out), "fix", NULL), 0);
+	EXPECT_STREQ(out, UPATCH_SO_DIR "/fix");
+	ASSERT_EQ(upatch_so_path(out, sizeof(out), "fix", "libfix.so.1"), 0);
+	EXPECT_STREQ(out, UPATCH_SO_DIR "/fix/libfix.so.1");
+	EXPECT_EQ(upatch_so_path(out, sizeof(out), "fix", "libfix.so.12"), -ENAMETOOLONG);
+	EXPECT_STREQ(out, "");
+}
+
 static void bpffs_name_round_trips(void)
 {
 	char bpffs[64], back[32];
@@ -60,6 +72,7 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(pin_path_is_the_bpffs_name_and_its_parts),
 	UNIT_CASE(pin_path_too_long_is_empty),
 	UNIT_CASE(join_is_dir_slash_name),
+	UNIT_CASE(so_path_is_the_upatch_directory_and_its_library),
 	UNIT_CASE(bpffs_name_round_trips),
 	{}
 };

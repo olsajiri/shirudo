@@ -554,6 +554,295 @@ static void one_signature_keeps_its_sections_in_one_split(void)
 	upatch_close(&u);
 }
 
+/* A BPF load with an SLIB section of up to sizeof(so_section) bytes. */
+struct so_fixture {
+	struct upatch_header header;
+	__u8 signature[8];
+	__u8 insns[8];
+	char name[UPATCH_NAME_MAX];
+	__u8 so_section[192];
+	struct upatch_signed_section dir[2];
+	struct upatch_signed_trailer trailer;
+};
+
+#define SO_DATA_OFF	offsetof(struct so_fixture, name)
+
+struct so_lib {
+	const char *name;
+	__u32 name_len;
+	const char *so;
+	__u32 len;
+};
+
+#define SO_LIB(name, so)	{ name, sizeof(name) - 1, so, sizeof(so) - 1 }
+
+static const struct so_lib two_libs[] = {
+	SO_LIB("libfix.so.1", "\177ELFone"),
+	SO_LIB("helper.so", "\177ELFsecond"),
+};
+
+/* The section of nr libraries whose header gives count, and its length. */
+static __u32 so_section(__u8 *sec, __u32 count, const struct so_lib *libs, __u32 nr)
+{
+	struct upatch_so_header h = { .count = cpu_to_le32(count) };
+	__u8 *cursor = sec;
+	__u32 i;
+
+	memcpy(cursor, &h, sizeof(h));
+	cursor += sizeof(h);
+	for (i = 0; i < nr; i++) {
+		struct upatch_so_entry e = {
+			.name_len = cpu_to_le32(libs[i].name_len),
+			.len = cpu_to_le32(libs[i].len),
+		};
+
+		memcpy(cursor, &e, sizeof(e));
+		cursor += sizeof(e);
+	}
+	for (i = 0; i < nr; i++) {
+		memcpy(cursor, libs[i].name, libs[i].name_len);
+		cursor += libs[i].name_len;
+		memcpy(cursor, libs[i].so, libs[i].len);
+		cursor += libs[i].len;
+	}
+	return (__u32)(cursor - sec);
+}
+
+static void so_load(struct so_fixture *f, __u32 count, const struct so_lib *libs, __u32 nr)
+{
+	memset(f, 0, sizeof(*f));
+	f->header.magic = cpu_to_le64(UPATCH_MAGIC);
+	f->header.version = cpu_to_le32(UPATCH_VERSION);
+	f->header.type = cpu_to_le32(UPATCH_TYPE_BPF);
+	memcpy(f->header.name, "fix", sizeof("fix"));
+	f->header.signature_off =
+		cpu_to_le32(offsetof(struct so_fixture, signature));
+	f->header.signature_len = cpu_to_le32(sizeof(f->signature));
+	f->header.loader_insns_off =
+		cpu_to_le32(offsetof(struct so_fixture, insns));
+	f->header.loader_insns_len = cpu_to_le32(sizeof(f->insns));
+	f->header.data_off = cpu_to_le32(SO_DATA_OFF);
+	f->header.data_len = cpu_to_le32(sizeof(*f) - SO_DATA_OFF);
+	memcpy(f->name, "fix", sizeof("fix"));
+	f->dir[0].tag = cpu_to_le32(UPATCH_SECTION_NAME);
+	f->dir[0].len = cpu_to_le32(sizeof(f->name));
+	f->dir[1].tag = cpu_to_le32(UPATCH_SECTION_SO);
+	f->dir[1].off = cpu_to_le32(offsetof(struct so_fixture, so_section) - SO_DATA_OFF);
+	f->dir[1].len = cpu_to_le32(so_section(f->so_section, count, libs, nr));
+	f->trailer.magic = cpu_to_le32(UPATCH_SIGNED_TRAILER_MAGIC);
+	f->trailer.version = cpu_to_le32(UPATCH_SIGNED_VERSION);
+	f->trailer.dir_off =
+		cpu_to_le32(offsetof(struct so_fixture, dir) - SO_DATA_OFF);
+	f->trailer.nr_sections = cpu_to_le32(2);
+}
+
+/* Whether the file opens with its libraries; refused, it keeps no section. */
+static bool so_kept(struct so_fixture *f)
+{
+	struct upatch u;
+	bool kept;
+
+	if (upatch_open_memory(f, sizeof(*f), &u))
+		return false;
+	kept = upatch_signed_so(&u, 0);
+	EXPECT_TRUE(kept == !!upatch_signed_name(&u));
+	upatch_close(&u);
+	return kept;
+}
+
+static bool so_libs_kept(__u32 count, const struct so_lib *libs, __u32 nr)
+{
+	struct so_fixture f;
+
+	so_load(&f, count, libs, nr);
+	return so_kept(&f);
+}
+
+static void bpf_load_carries_its_libraries_by_name(void)
+{
+	const struct upatch_so *so;
+	struct so_fixture f;
+	struct upatch u;
+	__u32 i;
+
+	so_load(&f, 2, two_libs, 2);
+	ASSERT_EQ(upatch_open_memory(&f, sizeof(f), &u), 0);
+	for (i = 0; i < 2; i++) {
+		so = upatch_signed_so(&u, i);
+		ASSERT_TRUE(so);
+		EXPECT_UEQ(so->name_len, two_libs[i].name_len);
+		EXPECT_TRUE(!memcmp(so->name, two_libs[i].name, so->name_len));
+		EXPECT_UEQ(so->len, two_libs[i].len);
+		EXPECT_TRUE(!memcmp(so->so, two_libs[i].so, so->len));
+	}
+	EXPECT_TRUE(!upatch_signed_so(&u, 2));
+	upatch_close(&u);
+}
+
+static void library_count_is_one_to_its_limit(void)
+{
+	struct so_lib libs[UPATCH_SO_MAX + 1];
+	char names[UPATCH_SO_MAX + 1];
+	__u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(libs); i++) {
+		names[i] = (char)('a' + i);
+		libs[i] = (struct so_lib){ &names[i], 1, "x", 1 };
+	}
+	EXPECT_TRUE(so_libs_kept(UPATCH_SO_MAX, libs, UPATCH_SO_MAX));
+	EXPECT_FALSE(so_libs_kept(UPATCH_SO_MAX + 1, libs, UPATCH_SO_MAX + 1));
+	EXPECT_FALSE(so_libs_kept(0, libs, 0));
+	/* A count the entries behind it do not match. */
+	EXPECT_FALSE(so_libs_kept(1, libs, 2));
+	EXPECT_FALSE(so_libs_kept(2, libs, 1));
+}
+
+static void library_name_is_a_plain_file_name(void)
+{
+	static const struct so_lib refused[] = {
+		SO_LIB("", "x"),
+		SO_LIB("dir/lib.so", "x"),
+		SO_LIB(".lib.so", "x"),
+		SO_LIB("lib\0.so", "x"),
+		SO_LIB("libstdc++.so.6", "x"),
+		SO_LIB("lib so", "x"),
+	};
+	char longest[UPATCH_SO_NAME_MAX];
+	struct so_lib lib = { longest, 0, "x", 1 };
+	__u32 i;
+
+	for (i = 0; i < ARRAY_SIZE(refused); i++)
+		EXPECT_FALSE(so_libs_kept(1, &refused[i], 1));
+	memset(longest, 'n', sizeof(longest));
+	lib.name_len = UPATCH_SO_NAME_MAX - 1;
+	EXPECT_TRUE(so_libs_kept(1, &lib, 1));
+	lib.name_len = UPATCH_SO_NAME_MAX;
+	EXPECT_FALSE(so_libs_kept(1, &lib, 1));
+}
+
+static void two_libraries_do_not_share_a_name(void)
+{
+	static const struct so_lib same[] = {
+		SO_LIB("libfix.so", "one"),
+		SO_LIB("libfix.so", "two"),
+	};
+	static const struct so_lib prefix[] = {
+		SO_LIB("libfix.so", "one"),
+		SO_LIB("libfix.so.1", "two"),
+	};
+
+	EXPECT_FALSE(so_libs_kept(2, same, 2));
+	EXPECT_TRUE(so_libs_kept(2, prefix, 2));
+}
+
+static void library_section_ends_with_its_last_library(void)
+{
+	static const struct so_lib empty = SO_LIB("libfix.so", "");
+	struct upatch_so_header h;
+	struct so_fixture f;
+	__u32 len;
+
+	EXPECT_FALSE(so_libs_kept(1, &empty, 1));
+	so_load(&f, 2, two_libs, 2);
+	len = le32_to_cpu(f.dir[1].len);
+	f.dir[1].len = cpu_to_le32(len + 1);
+	EXPECT_FALSE(so_kept(&f));
+	f.dir[1].len = cpu_to_le32(len - 1);
+	EXPECT_FALSE(so_kept(&f));
+	f.dir[1].len = cpu_to_le32(sizeof(h) - 1);
+	EXPECT_FALSE(so_kept(&f));
+	f.dir[1].len = cpu_to_le32(len);
+	EXPECT_TRUE(so_kept(&f));
+	memcpy(&h, f.so_section, sizeof(h));
+	h.reserved = cpu_to_le32(1);
+	memcpy(f.so_section, &h, sizeof(h));
+	EXPECT_FALSE(so_kept(&f));
+}
+
+#define BINARY_IDS_MAX_LEN	64
+
+/* Metadata of one program that ends with a UPBI block of nr records. */
+static __u32 one_binary_id(__u8 *buf, __u32 nr_ids, const char *path, __u32 path_len,
+			   __u32 build_id_len)
+{
+	struct upatch_binary_ids block = {
+		.magic = cpu_to_le32(UPATCH_BINARY_ID_MAGIC),
+		.version = cpu_to_le32(UPATCH_BINARY_ID_VERSION),
+		.nr_ids = cpu_to_le32(nr_ids),
+	};
+	struct upatch_binary_id record = {
+		.path_len = cpu_to_le32(path_len),
+		.build_id_len = cpu_to_le32(build_id_len),
+	};
+	__u8 *cursor = buf + ONE_PROG_LEN;
+
+	one_raw_tracepoint(buf, 0);
+	memcpy(cursor, &block, sizeof(block));
+	cursor += sizeof(block);
+	memcpy(cursor, &record, sizeof(record));
+	cursor += sizeof(record);
+	memcpy(cursor, path, path_len);
+	cursor += path_len;
+	memset(cursor, 0xb1, build_id_len);
+	cursor += build_id_len;
+	return (__u32)(cursor - buf);
+}
+
+static void metadata_names_the_builds_it_requires(void)
+{
+	__u8 buf[ONE_PROG_LEN + BINARY_IDS_MAX_LEN];
+	struct prog_spec *specs = NULL;
+	struct binary_ids ids;
+	__u32 len;
+
+	one_raw_tracepoint(buf, 0);
+	ASSERT_EQ(attach_metadata_parse(buf, ONE_PROG_LEN, 0, 1, &specs, &ids), 0);
+	EXPECT_UEQ(ids.nr, 0);
+	prog_specs_free(specs, 1);
+
+	len = one_binary_id(buf, 1, "/lib/libc.so.6", 14, 20);
+	ASSERT_EQ(attach_metadata_parse(buf, len, 0, 1, &specs, &ids), 0);
+	ASSERT_UEQ(ids.nr, 1);
+	EXPECT_UEQ(ids.id[0].path_len, 14);
+	EXPECT_TRUE(!memcmp(ids.id[0].path, "/lib/libc.so.6", 14));
+	EXPECT_UEQ(ids.id[0].build_id_len, 20);
+	EXPECT_UEQ(ids.id[0].build_id[19], 0xb1);
+	prog_specs_free(specs, 1);
+	/* A reader of the specs alone takes the same metadata. */
+	EXPECT_EQ(parse_one(buf, len), 0);
+}
+
+static void required_build_is_an_absolute_path_and_a_build_id(void)
+{
+	__u8 buf[ONE_PROG_LEN + BINARY_IDS_MAX_LEN + UPATCH_BUILD_ID_MAX];
+	struct upatch_binary_ids block;
+	__u32 len;
+
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "lib/libc.so.6", 13, 20)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "/lib/li\0c.so.6", 14, 20)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "/lib/libc.so.6", 0, 20)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "/lib/libc.so.6", 14, 0)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "/lib/libc.so.6", 14,
+					       UPATCH_BUILD_ID_MAX + 1)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 1, "/lib/libc.so.6", 14,
+					       UPATCH_BUILD_ID_MAX)), 0);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 0, "/lib/libc.so.6", 14, 20)), -EINVAL);
+	EXPECT_EQ(parse_one(buf, one_binary_id(buf, 2, "/lib/libc.so.6", 14, 20)), -EINVAL);
+
+	len = one_binary_id(buf, 1, "/lib/libc.so.6", 14, 20);
+	EXPECT_EQ(parse_one(buf, len - 1), -EINVAL);
+	buf[len] = 0;
+	EXPECT_EQ(parse_one(buf, len + 1), -EINVAL);
+	memcpy(&block, buf + ONE_PROG_LEN, sizeof(block));
+	block.reserved = cpu_to_le32(1);
+	memcpy(buf + ONE_PROG_LEN, &block, sizeof(block));
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+	block.reserved = 0;
+	block.version = cpu_to_le32(UPATCH_BINARY_ID_VERSION + 1);
+	memcpy(buf + ONE_PROG_LEN, &block, sizeof(block));
+	EXPECT_EQ(parse_one(buf, len), -EINVAL);
+}
+
 static const struct unit_case cases[] = {
 	UNIT_CASE(prog_specs_take_the_signed_counts),
 	UNIT_CASE(prog_specs_refuse_another_header_count),
@@ -576,6 +865,13 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(java_header_needs_the_signed_type),
 	UNIT_CASE(java_header_carries_no_loader),
 	UNIT_CASE(one_signature_keeps_its_sections_in_one_split),
+	UNIT_CASE(bpf_load_carries_its_libraries_by_name),
+	UNIT_CASE(library_count_is_one_to_its_limit),
+	UNIT_CASE(library_name_is_a_plain_file_name),
+	UNIT_CASE(two_libraries_do_not_share_a_name),
+	UNIT_CASE(library_section_ends_with_its_last_library),
+	UNIT_CASE(metadata_names_the_builds_it_requires),
+	UNIT_CASE(required_build_is_an_absolute_path_and_a_build_id),
 	{}
 };
 
