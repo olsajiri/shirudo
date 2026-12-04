@@ -600,6 +600,23 @@ integrity_point_of(enum lockdown_reason what)
 #undef REASON
 
 /*
+ * The verifier asks for LOCKDOWN_BPF_WRITE_USER when a program calls
+ * bpf_copy_to_user(), bpf_user_anon_mmap() or bpf_user_munmap(), in
+ * their kfunc filter, or bpf_probe_write_user(), in
+ * bpf_get_probe_write_proto(), so the task asking is the one running the
+ * signed loader: shirudo, loading a upatch that redirects a process into
+ * the library it shipped. Every other task is refused and counted.
+ */
+static __always_inline bool shirudo_may_write_user(void)
+{
+	struct sb_id *id;
+	__u32 zero = 0;
+
+	id = bpf_map_lookup_elem(&shirudo_bpffs_sb, &zero);
+	return id && shirudo_task_is_self(id);
+}
+
+/*
  * Lockdown in integrity mode, the ways root has to change the running
  * kernel, from an unsigned module and /dev/mem to debugfs writes, and
  * /proc/kcore, which that mode leaves readable, whether or not the
@@ -616,6 +633,10 @@ int BPF_PROG(shirudo_lsm_locked_down, enum lockdown_reason what, int ret)
 	if (what == bpf_core_enum_value(enum lockdown_reason,
 					LOCKDOWN_HIBERNATION))
 		return -EPERM;
+	if (what == bpf_core_enum_value(enum lockdown_reason,
+					LOCKDOWN_BPF_WRITE_USER) &&
+	    shirudo_may_write_user())
+		return 0;
 	if (what == bpf_core_enum_value(enum lockdown_reason, LOCKDOWN_KCORE) ||
 	    (what > LOCKDOWN_NONE &&
 	     what < bpf_core_enum_value(enum lockdown_reason,
