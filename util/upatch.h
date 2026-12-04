@@ -43,6 +43,14 @@ struct upatch_host_header {
 	__u32		reserved1;
 };
 
+/* The binary a UPBI section requires at one build. */
+struct binary_id {
+	const char	*path;		/* path_len bytes, without NUL */
+	__u32		path_len;
+	const __u8	*build_id;
+	__u32		build_id_len;
+};
+
 struct upatch {
 	struct upatch_host_header	hdr;
 	const __u8			*map;
@@ -65,6 +73,7 @@ struct upatch {
 	const __u8			*signed_config;	/* binding */
 	const __u8			*signed_so;
 	__u32				signed_so_len;
+	struct binary_id		signed_binary_id;
 };
 
 /* A struct upatch_config_binding in host order. */
@@ -182,6 +191,13 @@ bool upatch_config_parse(const void *p, size_t len, struct upatch_config *out);
  * Return: the library, or NULL where the upatch carries none.
  */
 const void *upatch_signed_so(const struct upatch *u, __u32 *len);
+/**
+ * upatch_signed_binary_id() - the binary a BPF load requires at one build
+ * @u: the upatch
+ *
+ * Return: the binary, or NULL where the upatch names none.
+ */
+const struct binary_id *upatch_signed_binary_id(const struct upatch *u);
 
 /*
  * A upatch name: [A-Za-z0-9._-]+ not starting with '.', so nothing that

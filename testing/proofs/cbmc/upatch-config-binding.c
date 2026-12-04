@@ -95,6 +95,7 @@ static void binding_alone(void)
 			 other == UPATCH_SECTION_TYPE ||
 			 other == UPATCH_SECTION_JAR ||
 			 other == UPATCH_SECTION_SO ||
+			 other == UPATCH_SECTION_BINARY_ID ||
 			 other == UPATCH_SECTION_DECODERS ||
 			 other == UPATCH_SECTION_NAME ||
 			 other == UPATCH_SECTION_ATTACH);
@@ -117,8 +118,9 @@ static void binding_alone(void)
 	__CPROVER_assert(!u.signed_config ||
 			 (!u.signed_policy_labels &&
 			  !u.signed_unload_payload && !u.signed_type &&
-			  !u.signed_jar && !u.signed_so),
-			 "a binding is kept only on a BPF load without policy labels or a library");
+			  !u.signed_jar && !u.signed_so &&
+			  !u.signed_binary_id.path),
+			 "a binding is kept only on a BPF load without policy labels, a library or a required binary");
 	__CPROVER_assert(!u.signed_config ||
 			 u.signed_config == data,
 			 "the binding kept is the section the directory names");

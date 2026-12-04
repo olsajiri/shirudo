@@ -222,6 +222,7 @@ Read the artifact back before it leaves the operator host:
      Attach metadata:       176 bytes
      Java agent jar:        none
      Library:               none
+     Required build:        none
      Unload payload:        none
 
    Decoders (0):

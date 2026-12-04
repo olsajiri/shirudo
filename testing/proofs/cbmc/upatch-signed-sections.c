@@ -7,8 +7,10 @@
  * names, with one section where it can hold a name: util/upatch.c keeps
  * sections only behind a valid trailer that the directory ends at, each
  * inside the data and below the directory, the name terminated, the
- * library not empty, none of a directory with a reserved word set or a
- * tag unknown or repeated, and no length or count without them.
+ * library not empty, the path and build ID of a required binary filling
+ * their section, none of a directory with a reserved word set or a tag
+ * unknown or repeated, and no length or count without them.
+ * upatch-binary-id.c proves what the path holds.
  */
 
 #define PROOF_MEMCHR_QUANTIFIED
@@ -50,6 +52,8 @@ static __u32 tag_bit(__u32 tag)
 		return 128;
 	case UPATCH_SECTION_SO:
 		return 256;
+	case UPATCH_SECTION_BINARY_ID:
+		return 512;
 	default:
 		return 0;
 	}
@@ -77,7 +81,18 @@ static bool kept_any(const struct upatch *u)
 	return u->signed_name || u->signed_attach ||
 	       u->signed_unload_payload || u->signed_policy_labels ||
 	       u->decoder_blob || u->signed_type || u->signed_jar ||
-	       u->signed_config || u->signed_so;
+	       u->signed_config || u->signed_so || u->signed_binary_id.path;
+}
+
+/* A path and a build ID behind it, both within their limits, below the directory. */
+static bool binary_id_sound(const struct upatch *u, __u32 dir_off)
+{
+	const struct binary_id *id = &u->signed_binary_id;
+
+	return id->path_len && id->path_len < UPATCH_UPROBE_PATH_MAX &&
+	       id->build_id_len && id->build_id_len <= UPATCH_BUILD_ID_MAX &&
+	       id->build_id == (const __u8 *)id->path + id->path_len &&
+	       below(u, id->path, (size_t)id->path_len + id->build_id_len, dir_off);
 }
 
 static void forgotten(const struct upatch *u)
@@ -88,7 +103,10 @@ static void forgotten(const struct upatch *u)
 			 !u->signed_policy_map_idx &&
 			 !u->signed_socket_policy_map_idx &&
 			 !u->signed_jar_len &&
-			 !u->signed_so_len,
+			 !u->signed_so_len &&
+			 !u->signed_binary_id.path_len &&
+			 !u->signed_binary_id.build_id &&
+			 !u->signed_binary_id.build_id_len,
 			 "no length, count or map without a section");
 }
 
@@ -155,6 +173,8 @@ void harness(void)
 			 (u.signed_so_len &&
 			  below(&u, u.signed_so, u.signed_so_len, dir_off)),
 			 "a library below the directory");
+	__CPROVER_assert(!u.signed_binary_id.path || binary_id_sound(&u, dir_off),
+			 "a required binary's path and build ID below the directory");
 	__CPROVER_assert(!u.signed_policy_labels, "no policy labels");
 	__CPROVER_assert(!u.decoder_blob ||
 			 (u.nr_decoders &&
