@@ -92,7 +92,8 @@ shirudo's own tasks included.
    * - ``BpfWriteUser``
      - BPF program that writes user memory
      - ``LOCKDOWN_BPF_WRITE_USER``: a program that calls
-       ``bpf_probe_write_user()``, at its load
+       ``bpf_probe_write_user()``, at its load, except from a task with
+       runtime authority, which loads it through a signed loader
    * - ``DbgWriteKernel``
      - kernel debugger write
      - ``LOCKDOWN_DBG_WRITE_KERNEL``
