@@ -419,6 +419,23 @@ build_payload_in_container()
 		"$FIXTURE_WORK/inputs/source-files" "$TMP_DIR" "$FIXTURE_WORK"
 }
 
+# The func-replace fixture bakes the offsets of the libc its target runs,
+# which is the runtime image's, not the build host's. Its uprobe program
+# is for x86-64 only.
+copy_runtime_libc()
+{
+	local libc=/usr/lib/x86_64-linux-gnu/libc.so.6
+
+	[[ "$TEST_VM_ARCH" == x86_64 ]] || return 0
+	# shellcheck source=testing/vm/guestfs.sh
+	. "$REPO_ROOT/testing/vm/guestfs.sh"
+	guestfs_setup
+	mkdir -p "$FIXTURE_WORK/sysroot${libc%/*}"
+	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
+		download "$libc" "$FIXTURE_WORK/sysroot$libc" ||
+		die "cannot read $libc of $RUNTIME_IMAGE"
+}
+
 command -v flock >/dev/null 2>&1 ||
 	die "flock is required; install it with: $(test_vm_install_cmd util-linux)"
 
@@ -454,6 +471,7 @@ cleanup()
 	rm -rf -- "$TMP_DIR" "$FIXTURE_WORK"
 }
 trap cleanup EXIT
+copy_runtime_libc
 if [[ "$BUILD_CONTAINER" == 0 ]]; then
 	"$REPO_ROOT/testing/vm/build-bundle-payload.sh" "$TMP_DIR" "$FIXTURE_WORK"
 else

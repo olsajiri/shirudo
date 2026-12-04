@@ -391,6 +391,12 @@ signed config image.
        call. The ``fmod_ret.s`` program fails the one call it is written
        for, the caller gets its error, the other two programs see that
        call, another call runs, and the unload detaches all three
+   * - ``t3121-func-replace``
+     - A ``uprobe`` upatch built with ``--replace-so`` installs its
+       library sealed in its directory under ``/run/shirudo-so``, a
+       program then runs the library's ``fooFunc`` in place of its own
+       on the main thread and on a second one, and after the unload it
+       runs its own again and the directory is gone
 
 ``tpm`` (4)
 ~~~~~~~~~~~
