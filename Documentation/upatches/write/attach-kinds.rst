@@ -343,7 +343,8 @@ kfuncs, hence the ``.s``. On a kernel without them it calls libc's
 ``mmap()`` for the page and writes with ``bpf_probe_write_user()``,
 which shirudo allows only inside a signed loader. A glob that matches
 several functions sends each of them to the one replacement. Only the
-integer argument registers survive the first call.
+integer argument registers survive the first call (R26 in
+:doc:`/security/threat-model`).
 
 .. list-table::
    :header-rows: 1

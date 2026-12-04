@@ -38,9 +38,9 @@ Every entry has a stable ID that commits, issues and other pages cite:
      - Assumptions the goals depend on, and whether shirudo checks them.
    * - ADV-A to ADV-G
      - Adversaries.
-   * - T1 to T15
+   * - T1 to T16
      - Threats shirudo addresses, each with a fact box.
-   * - R1 to R25
+   * - R1 to R26
      - Residual risks: known and bounded limits of the mechanisms.
    * - U1 to U20
      - Threats to resolve: gaps in the code that are not closed yet.
@@ -1684,6 +1684,53 @@ load and unload are measured as ``java_load`` and
    ``Shirudo.Events``
 :Residual: R2, R24
 
+T16 Redirecting a process into a library the operator did not sign
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A BPF upatch built with ``--replace-so`` carries a shared library in its
+signed ``SLIB`` section. Its uprobe makes the probed process call
+``dlopen()`` of the library and then enter a function in it, for which
+it maps a page for the path and writes it and the process's stack: with
+the ``bpf_user_anon_mmap()`` and ``bpf_copy_to_user()`` kfuncs where the
+kernel has them, through libc's ``mmap()`` and with
+``bpf_probe_write_user()`` where it does not. Root who could have that
+helper in a program of its own, swap the installed library, or make the
+offsets land in another libc would run code the operator never signed
+in every process the probe reaches.
+
+Only a signed loader loads a program, so only a signed program calls
+the kfuncs. The verifier asks the lockdown hook for
+``LOCKDOWN_BPF_WRITE_USER`` when it loads a program that calls the
+helper, which a program that uses the kfuncs does not. That happens
+only inside a signed loader, so ``lsm/locked_down`` lets the reason
+through for a task with runtime authority and refuses it for every
+other task, which ``BpfWriteUser`` counts. The library is written sealed
+in the upatch's directory under ``/run/shirudo-so``, which ``init``
+makes and labels like the Java directory, before the uprobe attaches,
+and unload and purge remove that directory. The section signs the
+library under a file name without a ``/``, so no artifact places a file
+outside its upatch's directory. The builder resolves ``mmap()`` and
+``dlopen()`` in the libc the operator names and records its path and
+build ID in the ``UPBI`` block of the signed attach metadata; the target
+refuses the load with ``binary_mismatch`` when the libc at that path
+differs. The uprobe finds libc and the library in the process by
+file name, so a process that maps another file of that name, as one in
+a container does, is redirected into it (R26).
+
+.. rst-class:: facts
+
+:Adversary: ADV-B, root on the target without the signing key
+:Enforced at: ``lsm/locked_down`` for the helper; ``lsm.s/file_open``
+   and the seal's inode hooks for the library; the build ID check of
+   the ``UPBI`` block in userspace
+:Refusal: ``EPERM`` for the helper outside the signed loader;
+   ``binary_mismatch`` for another libc; ``EACCES`` on the library
+:Counters: ``BpfWriteUser``; ``SealWrite``, ``SealUnlink``,
+   ``SealRename``, ``SealSetattr``, ``SealXattr`` for the library
+:Tests: ``t3121``
+:Proofs: ``upatch-signed-sections``
+:Residual: R26
+
 Residual risks
 --------------
 
@@ -2133,6 +2180,22 @@ R25 ML-DSA-87 and SHA-2 as single points of failure
    told to require two. A move to another algorithm needs a shirudo
    release that accepts it, a kernel that verifies it and a new runtime
    image on every target. A signed config cannot switch the algorithm.
+
+R26 A replaced function trusts the process's own mappings
+   The uprobe of a function-replacing upatch looks for libc and its
+   library by the file name of a mapping, checks only the libc build ID
+   at the path the build named, and takes addresses from the start of
+   the first mapping it finds. A process that maps a different
+   ``libc.so.6``, such as one in a container, or a file named like the
+   library, enters code at an offset meant for another file. The
+   library stays mapped in every process that loaded it after an
+   unload, though the probe that called it is gone. On a kernel without
+   ``bpf_user_munmap()`` each thread also keeps the page it mapped for
+   the path. Only the integer argument registers survive the detour
+   through ``dlopen()``:
+   a function that takes floating-point or vector arguments gets them
+   clobbered on its first call on a thread. ``upatch get`` shows the
+   resolutions that failed in the ``replace_errors`` map.
 
 U1 Verification passes without a pinned key or an expected state
    :Affects: ``shirudo attest verify``.
