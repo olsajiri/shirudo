@@ -43,6 +43,7 @@
 #include "util/initrd.h"
 #include "util/io.h"
 #include "util/java_agent.h"
+#include "util/upatch_so.h"
 #include "util/image_config.h"
 #include "util/image_guards.h"
 #include "util/image_runtime.h"
@@ -1619,6 +1620,9 @@ static int run_init(void)
 	ret = java_agent_dir_prepare();
 	if (ret)
 		return init_phase_error(ret, "Java agent directory setup");
+	ret = upatch_so_dir_prepare();
+	if (ret)
+		return init_phase_error(ret, "upatch library directory setup");
 
 	ret = init_keyring();
 	if (ret)

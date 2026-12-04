@@ -268,6 +268,83 @@ static void forget_signed_sections(struct upatch *u)
 	u->signed_type = NULL;
 	u->signed_jar = NULL;
 	u->signed_jar_len = 0;
+	memset(u->signed_so, 0, sizeof(u->signed_so));
+	u->nr_signed_so = 0;
+}
+
+static bool name_byte_valid(char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+	       c == '.' || c == '_' || c == '-';
+}
+
+/* A file name upatch_name_valid() would take, short enough for an entry. */
+static bool so_name_valid(const __u8 *name, __u32 len)
+{
+	__u32 i;
+
+	if (!len || len >= UPATCH_SO_NAME_MAX || name[0] == '.')
+		return false;
+	for (i = 0; i < len; i++)
+		if (!name_byte_valid((char)name[i]))
+			return false;
+	return true;
+}
+
+static bool so_name_taken(const struct upatch_so *seen, __u32 nr, const __u8 *name, __u32 len)
+{
+	__u32 i;
+
+	for (i = 0; i < nr; i++)
+		if (seen[i].name_len == len && !memcmp(seen[i].name, name, len))
+			return true;
+	return false;
+}
+
+/*
+ * Libraries under names of their own, the last one ending the section:
+ * no byte of it is left to a reader that takes the entries another way.
+ */
+static bool parse_so_section(struct upatch *u, const __u8 *sec, __u32 len)
+{
+	const __u8 *entries, *cursor;
+	struct upatch_so_header h;
+	__u32 count, left, i;
+
+	if (len < sizeof(h))
+		return false;
+	memcpy(&h, sec, sizeof(h));
+	count = le32_to_cpu(h.count);
+	left = len - sizeof(h);
+	if (!count || count > UPATCH_SO_MAX || le32_to_cpu(h.reserved) ||
+	    left / sizeof(struct upatch_so_entry) < count)
+		return false;
+	entries = sec + sizeof(h);
+	cursor = entries + count * sizeof(struct upatch_so_entry);
+	left -= count * sizeof(struct upatch_so_entry);
+	for (i = 0; i < count; i++) {
+		struct upatch_so *so = &u->signed_so[i];
+		struct upatch_so_entry e;
+		__u32 name_len, so_len;
+
+		memcpy(&e, entries + i * sizeof(e), sizeof(e));
+		name_len = le32_to_cpu(e.name_len);
+		so_len = le32_to_cpu(e.len);
+		if (name_len > left || !so_len || so_len > left - name_len ||
+		    !so_name_valid(cursor, name_len) ||
+		    so_name_taken(u->signed_so, i, cursor, name_len))
+			return false;
+		so->name = (const char *)cursor;
+		so->name_len = name_len;
+		so->so = cursor + name_len;
+		so->len = so_len;
+		cursor += name_len + so_len;
+		left -= name_len + so_len;
+	}
+	if (left)
+		return false;
+	u->nr_signed_so = count;
+	return true;
 }
 
 /*
@@ -364,6 +441,11 @@ static void parse_signed_sections(struct upatch *u)
 				goto reject;
 			u->signed_jar = data + off;
 			u->signed_jar_len = len;
+			break;
+		case UPATCH_SECTION_SO:
+			bit = 128;
+			if (!parse_so_section(u, data + off, len))
+				goto reject;
 			break;
 		default:
 			goto reject;
@@ -584,6 +666,13 @@ const void *upatch_signed_jar(const struct upatch *u, __u32 *len)
 	return u->map ? u->signed_jar : NULL;
 }
 
+const struct upatch_so *upatch_signed_so(const struct upatch *u, __u32 idx)
+{
+	if (!u->map || u->hdr.type != UPATCH_TYPE_BPF || idx >= u->nr_signed_so)
+		return NULL;
+	return &u->signed_so[idx];
+}
+
 bool upatch_has_decoders(const struct upatch *u)
 {
 	return u->map && u->decoder_blob && u->nr_decoders > 0;
@@ -626,9 +715,7 @@ bool upatch_name_valid(const char *name)
 	for (i = 0; name[i]; i++) {
 		char c = name[i];
 
-		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		      (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-		      c == '-'))
+		if (!name_byte_valid(c))
 			return false;
 		pin += c == '.' ? 2 : 1;
 		if (pin > NAME_MAX)
@@ -841,8 +928,51 @@ static int parse_kprobe_targets(const __u8 **pos, const __u8 *end, struct prog_s
 	return 0;
 }
 
-int prog_specs_parse(const void *metadata, __u32 metadata_len,
-		     __u32 nr_maps, __u32 nr_progs, struct prog_spec **out)
+static int parse_binary_ids(const __u8 **pos, const __u8 *end, struct binary_ids *ids)
+{
+	struct upatch_binary_ids block;
+	const __u8 *cursor = *pos;
+	__u32 nr_ids, i;
+
+	if ((size_t)(end - cursor) < sizeof(block))
+		return -EINVAL;
+	memcpy(&block, cursor, sizeof(block));
+	cursor += sizeof(block);
+	nr_ids = le32_to_cpu(block.nr_ids);
+	if (le32_to_cpu(block.magic) != UPATCH_BINARY_ID_MAGIC ||
+	    le32_to_cpu(block.version) != UPATCH_BINARY_ID_VERSION ||
+	    le32_to_cpu(block.reserved) != 0 || nr_ids == 0 || nr_ids > UPATCH_BINARY_IDS_MAX)
+		return -EINVAL;
+
+	for (i = 0; i < nr_ids; i++) {
+		struct binary_id *id = &ids->id[i];
+		struct upatch_binary_id record;
+		__u32 path_len, build_id_len;
+
+		if ((size_t)(end - cursor) < sizeof(record))
+			return -EINVAL;
+		memcpy(&record, cursor, sizeof(record));
+		cursor += sizeof(record);
+		path_len = le32_to_cpu(record.path_len);
+		build_id_len = le32_to_cpu(record.build_id_len);
+		if (path_len == 0 || path_len >= UPATCH_UPROBE_PATH_MAX || build_id_len == 0 ||
+		    build_id_len > UPATCH_BUILD_ID_MAX ||
+		    (size_t)(end - cursor) < (size_t)path_len + build_id_len ||
+		    cursor[0] != '/' || memchr(cursor, '\0', path_len))
+			return -EINVAL;
+		id->path = (const char *)cursor;
+		id->path_len = path_len;
+		id->build_id = cursor + path_len;
+		id->build_id_len = build_id_len;
+		cursor += path_len + build_id_len;
+	}
+	ids->nr = nr_ids;
+	*pos = cursor;
+	return 0;
+}
+
+int attach_metadata_parse(const void *metadata, __u32 metadata_len, __u32 nr_maps,
+			  __u32 nr_progs, struct prog_spec **out, struct binary_ids *ids)
 {
 	__u32 magic, version, count, i, nr_uprobes = 0, nr_kprobe_multis = 0;
 	__u32 xdp_classes = 0;
@@ -854,6 +984,7 @@ int prog_specs_parse(const void *metadata, __u32 metadata_len,
 	size_t base_len;
 
 	*out = NULL;
+	ids->nr = 0;
 	if (!metadata || metadata_len < sizeof(__u32))
 		return -EINVAL;
 	magic = get_le32(metadata);
@@ -994,12 +1125,26 @@ int prog_specs_parse(const void *metadata, __u32 metadata_len,
 		if (ret)
 			goto out;
 	}
+	if (cursor != end) {
+		ret = parse_binary_ids(&cursor, end, ids);
+		if (ret)
+			goto out;
+	}
 	ret = -EINVAL;
 	if (cursor != end)
 		goto out;
 	*out = specs;
 	return 0;
 out:
+	ids->nr = 0;
 	prog_specs_free(specs, nr_progs);
 	return ret;
+}
+
+int prog_specs_parse(const void *metadata, __u32 metadata_len,
+		     __u32 nr_maps, __u32 nr_progs, struct prog_spec **out)
+{
+	struct binary_ids ids;
+
+	return attach_metadata_parse(metadata, metadata_len, nr_maps, nr_progs, out, &ids);
 }

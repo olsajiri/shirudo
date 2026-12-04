@@ -1143,12 +1143,14 @@ Upatch format, metadata, and writers
      - Sections kept only behind a valid trailer, the directory ending
        where the trailer begins, so that the signed trailer gives the
        length of the data, each section inside the data below the
-       directory; none of a directory with a reserved word set or a tag
-       unknown or repeated; nothing kept on refusal
+       directory, at most 8 libraries, none empty, each under a file
+       name of 1 to 63 bytes without a NUL or a ``/`` that no other
+       library of the section has; none of a directory with a reserved
+       word set or a tag unknown or repeated; nothing kept on refusal
    * - ``upatch-signed-name``
      - The ``NAME`` and ``DECODERS`` sections of
        ``parse_signed_sections()``
-     - A one-section directory in 288 bytes
+     - A one-section directory in 288 bytes, its section not ``SLIB``
      - A kept name is terminated within 256 bytes; a refusal keeps
        neither
    * - ``upatch-decoders``
@@ -1216,6 +1218,13 @@ Upatch format, metadata, and writers
        absolute path of its stated length without a NUL, one offset for a
        single uprobe, a build ID of 1 to 64 bytes, offsets non-empty and
        strictly rising, everything freed
+   * - ``upatch-binary-ids``
+     - ``parse_binary_ids()``
+     - Blocks of 15, 16, 25, 26, 36 and 42 bytes: none, one record with
+       a path and a build ID of up to 17 bytes together, and two records
+     - Reads only the block; 1 to 8 records, each an absolute path
+       without a NUL and a build ID of 1 to 64 bytes behind it, inside
+       the block; a refusal leaves the position and no count
    * - ``upatch-prog-kprobes``
      - The kprobe multi target records of ``prog_specs_parse()``
      - Arbitrary tables of 206 to 210 bytes, one program, 2 to 6 bytes
@@ -1972,7 +1981,7 @@ a proof covers.
        :src:`util/preflight.c`, :src:`util/seal.c`,
        :src:`util/tamper.c`, :src:`util/upatch_maps.c`,
        :src:`util/upatch_pins.c`, :src:`util/upatch_resolve.c`,
-       :src:`util/upatch_verify.c`,
+       :src:`util/upatch_so.c`, :src:`util/upatch_verify.c`,
        :src:`tools/shirudo-build/uprobe-source.c`
      - Mostly calls into the kernel, which CBMC has no body for: files,
        extended attributes, mounts, the device mapper, keyrings,

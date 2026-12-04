@@ -331,11 +331,62 @@ Section tags
      - variable, non-zero
      - The Java agent ``.jar``, byte for byte. Required in a Java load
        artifact.
+   * - ``SLIB``
+     - ``0x42494c53``
+     - variable, non-zero
+     - The shared libraries a uprobe makes a process load, see `SLIB
+       section`_. Present in a BPF load artifact whose uprobe makes a
+       process load a library the upatch ships.
 
 For a BPF payload the writer emits ``NAME``, then ``UNLD`` for an unload
-directive, or ``UPGM`` and optional ``DCDB`` and ``SHPL`` sections for a
-load artifact. For a Java payload it emits ``NAME`` and ``PTYP``, then
+directive, or ``UPGM`` and optional ``DCDB``, ``SHPL`` and ``SLIB``
+sections for a load artifact. For a Java payload it emits ``NAME`` and ``PTYP``, then
 ``UNLD`` for an unload directive or ``JAVA`` for a load artifact.
+
+SLIB section
+~~~~~~~~~~~~
+
+An 8-byte header, ``count`` entries of 8 bytes, then for each entry in
+turn its file name, without a NUL, and its shared library. The section
+ends with the last library.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 10 78
+
+   * - Offset
+     - Type
+     - Field
+   * - 0
+     - ``__le32``
+     - ``count``: 1 to 8.
+   * - 4
+     - ``__le32``
+     - ``reserved``: 0.
+
+Each entry:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 10 78
+
+   * - Offset
+     - Type
+     - Field
+   * - +0
+     - ``__le32``
+     - ``name_len``: 1 to 63.
+   * - +4
+     - ``__le32``
+     - ``len``: the length of the library, not 0.
+
+A name contains only ``[A-Za-z0-9._-]`` and does not start with ``.``,
+so it names a file and no path, and no two entries have the same name.
+On load the target empties ``/run/shirudo-so/<upatch>`` and writes each
+library sealed to ``/run/shirudo-so/<upatch>/<name>`` before a uprobe
+attaches; unload and purge remove the directory. The section does not
+say what a program does with a library. A libc whose functions a uprobe
+enters is named in the ``UPBI`` block of the ``UPGM`` section.
 
 Java payloads
 ~~~~~~~~~~~~~
@@ -509,8 +560,7 @@ and a table whose XDP entries share a class.
 :doc:`/upatches/write/attach-kinds` says how a device is classified.
 
 When any entry has kind 7, 9, 10 or 11, one ``UPUT`` block follows the
-program entries and ends the section. Without such an entry the section
-ends after the program entries.
+program entries. Without such an entry the section has none.
 
 .. list-table::
    :header-rows: 1
@@ -571,6 +621,59 @@ variable parts:
      - offsets
      - ``nr_offsets`` little-endian ``u64`` ELF file offsets, strictly
        increasing.
+
+One ``UPBI`` block may end the section. It names binaries the load
+requires at one build each although no program attaches to them: the
+libc whose ``mmap()`` and ``dlopen()`` a function-replacing uprobe
+enters at offsets its ``.rodata`` holds.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 6 20 66
+
+   * - Offset
+     - Size
+     - Field
+     - Value
+   * - +0
+     - 4
+     - ``magic``
+     - ``0x49425055``, the bytes ``UPBI``.
+   * - +4
+     - 4
+     - ``version``
+     - ``1``.
+   * - +8
+     - 4
+     - ``nr_ids``
+     - Number of records, 1 to 8.
+   * - +12
+     - 4
+     - ``reserved``
+     - 0.
+
+Each record is an 8-byte head followed, without padding, by its
+variable parts:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 20 66
+
+   * - Offset
+     - Field
+     - Value
+   * - +0
+     - ``path_len``
+     - Length of the path, 1 to 4095.
+   * - +4
+     - ``build_id_len``
+     - Length of the GNU build ID, 1 to 64.
+   * - +8
+     - path
+     - ``path_len`` bytes, an absolute path without a NUL.
+   * - then
+     - build ID
+     - ``build_id_len`` bytes of the ELF's GNU build ID.
 
 DCDB section
 ~~~~~~~~~~~~
@@ -803,10 +906,12 @@ unload later refuses for the section it lacks, and
    ``dir_off`` and end where the trailer begins.
 #. Each entry has ``reserved`` 0 and a section that ends at or before
    ``dir_off``.
-#. Each tag is ``NAME``, ``UPGM``, ``UNLD``, ``DCDB``, ``SHPL``, ``PTYP``
-   or ``JAVA``, and appears at most once.
+#. Each tag is ``NAME``, ``UPGM``, ``UNLD``, ``DCDB``, ``SHPL``, ``PTYP``,
+   ``JAVA`` or ``SLIB``, and appears at most once.
 #. ``NAME`` is 256 bytes and contains a NUL. ``UPGM`` is not empty.
    ``UNLD`` is 32 bytes. ``PTYP`` is 4 bytes. ``JAVA`` is not empty.
+   ``SLIB`` holds 1 to 8 libraries, none empty, each under a file name
+   of its own, and ends with the last one.
 #. ``DCDB`` has magic ``DCDB``, version 1, at least one entry, all entries
    inside the section, NUL-terminated strings, non-zero ``language``,
    ``api_version``, ``input_format`` and ``export_signal``, and each source
@@ -843,12 +948,13 @@ of checks 1 to 7 is reported as ``parser_rejected``, see
 #. ``payload_sha256`` equals SHA-256 of ``loader_insns || data``.
 #. A ``UPGM`` section is present and parses: version 1 (any other version
    is ``EOPNOTSUPP``), ``nr_maps`` and ``nr_progs`` equal to the header's,
-   every entry valid for its role and kind, and a ``UPUT`` block that is
-   present exactly when a kind 7, 9, 10 or 11 entry exists and ends the
-   section.
+   every entry valid for its role and kind, a ``UPUT`` block that is
+   present exactly when a kind 7, 9, 10 or 11 entry exists, and nothing
+   behind the blocks but a ``UPBI`` block, which ends the section.
 #. Each ``uprobe``, ``uretprobe``, ``uprobe.multi`` and
    ``uretprobe.multi`` target file is a regular file whose GNU build ID
-   equals the recorded one.
+   equals the recorded one, and so is each file a ``UPBI`` record names
+   (``binary_mismatch`` otherwise).
 #. The kernel verifies the signature in ``BPF_PROG_LOAD``.
 
 A Java load artifact passes the reader, then, in place of the checks
@@ -891,6 +997,9 @@ Versioning
      - 1
      - Load refused (``EOPNOTSUPP``).
    * - ``UPUT``
+     - 1
+     - Load refused.
+   * - ``UPBI``
      - 1
      - Load refused.
    * - ``DCDB``
@@ -940,6 +1049,12 @@ Limits
      - 1 to 64 bytes
    * - ``uprobe.multi`` or ``uretprobe.multi`` offsets per program
      - 1 to 1048576
+   * - Libraries of an ``SLIB`` section
+     - 1 to 8
+   * - File name of a library
+     - 63 characters of ``[A-Za-z0-9._-]``, not starting with ``.``
+   * - Records of a ``UPBI`` block
+     - 1 to 8
    * - Decoder source
      - 16 MiB per file
    * - Target verifier log

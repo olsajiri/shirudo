@@ -37,6 +37,12 @@
  * jars they name, so that options never outlive the jars across a boot.
  */
 #define JAVA_DIR		"/run/shirudo-java"
+/*
+ * The shared libraries of the loaded function-replacing upatches, which
+ * boot restore writes again each boot. Every process the uprobe of one
+ * redirects opens its library, so it lives outside the state root.
+ */
+#define UPATCH_SO_DIR		"/run/shirudo-so"
 #define JAVA_ENV_DIR		"/run/environment.d"
 #define JAVA_ENV_PATH		JAVA_ENV_DIR "/shirudo.conf"
 #define LOCKS_DIR		VAR_LIB "/locks"
@@ -235,6 +241,14 @@ int upatch_pin_path(char *out, size_t cap, const char *name, ...) __sentinel;
 
 /* dir, a slash and name: 0, or -ENAMETOOLONG with out empty. */
 int path_join(char *out, size_t cap, const char *dir, const char *name);
+
+/*
+ * Where the target installs the library name of a upatch, or with a NULL
+ * name the directory of that upatch's libraries. The builder writes the
+ * same path into the .rodata of the program that makes a process load
+ * the library. 0, or -ENAMETOOLONG with out empty.
+ */
+int upatch_so_path(char *out, size_t cap, const char *upatch, const char *name);
 
 bool path_exists(const char *path);
 

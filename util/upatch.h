@@ -41,6 +41,14 @@ struct upatch_host_header {
 	__u32		reserved1;
 };
 
+/* One library of an SLIB section. */
+struct upatch_so {
+	const char	*name;		/* name_len bytes, without NUL */
+	__u32		name_len;
+	const __u8	*so;
+	__u32		len;
+};
+
 struct upatch {
 	struct upatch_host_header	hdr;
 	const __u8			*map;
@@ -60,6 +68,8 @@ struct upatch {
 	const __u8			*signed_type;	/* __le32 */
 	const __u8			*signed_jar;
 	__u32				signed_jar_len;
+	struct upatch_so		signed_so[UPATCH_SO_MAX];
+	__u32				nr_signed_so;
 };
 
 struct upatch_decoder_view {
@@ -142,6 +152,8 @@ const void *upatch_signed_policy_labels(const struct upatch *u,
 __u32 upatch_signed_type(const struct upatch *u);
 /* The agent .jar of a Java load, NULL where there is none. */
 const void *upatch_signed_jar(const struct upatch *u, __u32 *len);
+/* Library idx of a BPF load, NULL past the last one. */
+const struct upatch_so *upatch_signed_so(const struct upatch *u, __u32 idx);
 
 /*
  * An upatch name: [A-Za-z0-9._-]+ not starting with '.', so nothing that
@@ -215,10 +227,28 @@ const char *policy_path_pattern(const char *path);
  */
 bool kprobe_sym_valid(const char *sym, size_t len);
 
+/* A binary the UPBI block requires at one build. */
+struct binary_id {
+	const char	*path;		/* path_len bytes, without NUL */
+	__u32		path_len;
+	const __u8	*build_id;
+	__u32		build_id_len;
+};
+
+struct binary_ids {
+	__u32			nr;
+	struct binary_id	id[UPATCH_BINARY_IDS_MAX];
+};
+
 /*
  * The attach metadata of a load upatch, parsed strictly into one spec
- * per program, target_fd -1. 0 or -errno; free with prog_specs_free().
+ * per program, target_fd -1, and the binaries it requires at one build
+ * into ids, which point into metadata. 0 or -errno; free the specs with
+ * prog_specs_free().
  */
+int attach_metadata_parse(const void *metadata, __u32 metadata_len, __u32 nr_maps,
+			  __u32 nr_progs, struct prog_spec **out, struct binary_ids *ids);
+/* The same for a caller that reads the specs alone. */
 int prog_specs_parse(const void *metadata, __u32 metadata_len,
 		     __u32 nr_maps, __u32 nr_progs, struct prog_spec **out);
 void prog_specs_free(struct prog_spec *specs, __u32 nr_progs);

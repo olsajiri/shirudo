@@ -68,7 +68,13 @@ Options
        ``loader_insns_len``, ``signature_len``, ``data_len``,
        ``log_buf_sz``, ``file_size``, ``signed_name``,
        ``attach_metadata_len``, ``jar_len`` (0 but for a Java load),
-       ``unload_payload_sha256`` and ``decoders``.
+       ``libraries`` (the ``name`` and ``len`` of each library of an
+       ``SLIB`` section, empty without one), ``required_builds`` (the
+       path of each binary the ``UPBI`` block of the attach metadata
+       requires at one build, empty without one),
+       ``unload_payload_sha256`` and ``decoders``. The text form shows
+       each of them on a ``Library:`` or ``Required build:`` line under
+       ``Signed sections``.
 
 Exit status
 -----------
@@ -132,7 +138,7 @@ The JSON form of another artifact:
 .. code-block:: console
 
    target# shirudo upatch info --json shirudo-test-basic.upatch
-   {"schema":1,"path":"shirudo-test-basic.upatch","name":"shirudo-test-basic","type":"load","payload_type":"bpf","version":1,"payload_sha256":"8aee7072a1a15e4dddc93ad6b253a0e2e70ad6cdf767442aa8a1c1997bc3069f","loader_insns_len":992,"signature_len":4853,"metadata_len":0,"data_len":2400,"log_buf_sz":1048576,"file_size":8605,"signed_name":"shirudo-test-basic","attach_metadata_len":176,"jar_len":0,"unload_payload_sha256":null,"decoders":[]}
+   {"schema":1,"path":"shirudo-test-basic.upatch","name":"shirudo-test-basic","type":"load","payload_type":"bpf","version":1,"payload_sha256":"8aee7072a1a15e4dddc93ad6b253a0e2e70ad6cdf767442aa8a1c1997bc3069f","loader_insns_len":992,"signature_len":4853,"metadata_len":0,"data_len":2400,"log_buf_sz":1048576,"file_size":8605,"signed_name":"shirudo-test-basic","attach_metadata_len":176,"jar_len":0,"libraries":[],"required_builds":[],"unload_payload_sha256":null,"decoders":[]}
 
 Related
 -------

@@ -6,9 +6,10 @@
  * signature is checked, for data of LEN bytes, each length proofs.list
  * names, with one section where it can hold a name: util/upatch.c keeps
  * sections only behind a valid trailer that the directory ends at, each
- * inside the data and below the directory, the name terminated, none of a
- * directory with a reserved word set or a tag unknown or repeated, and no
- * length or count without them.
+ * inside the data and below the directory, the name terminated, each
+ * library not empty and under a file name of its own, none of a directory
+ * with a reserved word set or a tag unknown or repeated, and no length or
+ * count without them.
  */
 
 #define PROOF_MEMCHR_QUANTIFIED
@@ -46,6 +47,8 @@ static __u32 tag_bit(__u32 tag)
 		return 32;
 	case UPATCH_SECTION_JAR:
 		return 64;
+	case UPATCH_SECTION_SO:
+		return 128;
 	default:
 		return 0;
 	}
@@ -72,7 +75,42 @@ static bool kept_any(const struct upatch *u)
 {
 	return u->signed_name || u->signed_attach ||
 	       u->signed_unload_payload || u->signed_policy_labels ||
-	       u->decoder_blob || u->signed_type || u->signed_jar;
+	       u->decoder_blob || u->signed_type || u->signed_jar ||
+	       u->nr_signed_so;
+}
+
+/* A name of 1 to UPATCH_SO_NAME_MAX - 1 bytes that stays in its directory. */
+static bool so_name_plain(const struct upatch_so *so)
+{
+	__u32 i;
+
+	if (!so->name_len || so->name_len >= UPATCH_SO_NAME_MAX || so->name[0] == '.')
+		return false;
+	for (i = 0; i < so->name_len; i++)
+		if (so->name[i] == '\0' || so->name[i] == '/')
+			return false;
+	return true;
+}
+
+/* Each library and its name below the directory, no name used twice. */
+static bool libraries_sound(const struct upatch *u, __u32 dir_off)
+{
+	__u32 i, j;
+
+	if (u->nr_signed_so > UPATCH_SO_MAX)
+		return false;
+	for (i = 0; i < u->nr_signed_so; i++) {
+		const struct upatch_so *so = &u->signed_so[i];
+
+		if (!so->len || !below(u, so->so, so->len, dir_off) ||
+		    !below(u, so->name, so->name_len, dir_off) || !so_name_plain(so))
+			return false;
+		for (j = 0; j < i; j++)
+			if (u->signed_so[j].name_len == so->name_len &&
+			    !memcmp(u->signed_so[j].name, so->name, so->name_len))
+				return false;
+	}
+	return true;
 }
 
 static void forgotten(const struct upatch *u)
@@ -82,7 +120,8 @@ static void forgotten(const struct upatch *u)
 			 !u->nr_decoders &&
 			 !u->signed_policy_map_idx &&
 			 !u->signed_socket_policy_map_idx &&
-			 !u->signed_jar_len,
+			 !u->signed_jar_len &&
+			 !u->signed_so[0].so && !u->signed_so[0].name,
 			 "no length, count or map without a section");
 }
 
@@ -96,8 +135,17 @@ void harness(void)
 	u.map = any_bytes(len);
 	tr = len < sizeof(*tr) ? NULL :
 	     (const void *)(u.map + len - sizeof(*tr));
-	if (len >= NAMED_LEN)
+	if (len >= NAMED_LEN) {
+		const struct upatch_signed_section *sec;
+
+		sec = (const void *)((const __u8 *)tr - sizeof(*sec));
 		__CPROVER_assume(get_le32(&tr->nr_sections) <= 1);
+		/*
+		 * The shorter lengths prove the libraries: the loops over 8 of
+		 * them under names of 63 bytes take more memory than a proof gets.
+		 */
+		__CPROVER_assume(get_le32(&sec->tag) != UPATCH_SECTION_SO);
+	}
 	u.map_size = len;
 	u.hdr.data_len = len;
 	/*
@@ -143,6 +191,8 @@ void harness(void)
 			 (u.signed_jar_len &&
 			  below(&u, u.signed_jar, u.signed_jar_len, dir_off)),
 			 "a jar below the directory");
+	__CPROVER_assert(libraries_sound(&u, dir_off),
+			 "libraries under plain names of their own below the directory");
 	__CPROVER_assert(!u.signed_policy_labels, "no policy labels");
 	__CPROVER_assert(!u.decoder_blob ||
 			 (u.nr_decoders &&

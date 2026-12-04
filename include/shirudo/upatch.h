@@ -76,7 +76,8 @@ BUILD_BUG_ON(sizeof(struct upatch_header) != UPATCH_HEADER_SIZE);
  * the name of its target and the payload digest it expects, and a LOAD
  * carries decoders when its programs declare any. A Java upatch carries
  * its payload type, which the header's type must match, and a Java LOAD
- * its agent .jar.
+ * its agent .jar. A BPF LOAD whose uprobe makes a process load a shared
+ * library carries the libraries the target installs for it.
  */
 #define UPATCH_SIGNED_TRAILER_MAGIC	0x52544753u	/* "SGTR" le */
 #define UPATCH_SIGNED_VERSION		1u
@@ -90,6 +91,7 @@ enum upatch_section_tag {
 	UPATCH_SECTION_POLICY_LABELS	= 0x4c504853u,	/* "SHPL" le */
 	UPATCH_SECTION_TYPE	= 0x50595450u,	/* "PTYP" le */
 	UPATCH_SECTION_JAR	= 0x4156414au,	/* "JAVA" le */
+	UPATCH_SECTION_SO	= 0x42494c53u,	/* "SLIB" le */
 };
 
 #define UPATCH_POLICY_LABELS_MAGIC	0x4c504853u	/* "SHPL" le */
@@ -114,6 +116,27 @@ struct upatch_policy_label_entry {
 	char	path[UPATCH_POLICY_PATH_MAX];
 };
 
+/*
+ * The SLIB section: this header, count entries, then for each entry in
+ * turn name_len bytes of file name, without NUL, and len bytes of shared
+ * library. The section ends with the last library. A name is one
+ * upatch_name_valid() takes, and no two of a section are equal.
+ */
+#define UPATCH_SO_MAX		8u
+#define UPATCH_SO_NAME_MAX	64u
+
+struct upatch_so_header {
+	__le32	count;
+	__le32	reserved;	/* zero */
+};
+
+struct upatch_so_entry {
+	__le32	name_len;	/* below UPATCH_SO_NAME_MAX */
+	__le32	len;
+};
+
+BUILD_BUG_ON(sizeof(struct upatch_so_header) != 8);
+BUILD_BUG_ON(sizeof(struct upatch_so_entry) != 8);
 BUILD_BUG_ON(sizeof(struct upatch_policy_label_header) != 20);
 BUILD_BUG_ON(sizeof(struct upatch_policy_label_entry) != 4168);
 
@@ -204,6 +227,9 @@ struct upatch_decoder_blob {
 #define UPATCH_KPROBE_TARGET_VERSION	1u
 #define UPATCH_KPROBE_SYM_MAX		512u		/* KSYM_NAME_LEN */
 #define UPATCH_KPROBE_SYMS_MAX		(1u << 20)	/* MAX_KPROBE_MULTI_CNT */
+#define UPATCH_BINARY_ID_MAGIC		0x49425055u /* "UPBI" le */
+#define UPATCH_BINARY_ID_VERSION	1u
+#define UPATCH_BINARY_IDS_MAX		8u
 
 enum upatch_attach_kind {
 	UPATCH_ATTACH_RAW_TRACEPOINT = 0,
@@ -301,6 +327,26 @@ struct upatch_kprobe_target {
 	__le32		prog_idx;
 	__le32		nr_syms;
 	__le32		syms_len;
+};
+
+/*
+ * One UPBI block may end the metadata, behind the UPUT and UPKS blocks
+ * where there are any. It names binaries that the load requires at one
+ * build each, though no program attaches to them: the libc whose mmap()
+ * and dlopen() a uprobe enters at offsets its .rodata holds. Each record
+ * is followed by path_len path bytes (without NUL) and build_id_len
+ * build-ID bytes. Records have no padding.
+ */
+struct upatch_binary_ids {
+	__le32		magic;		/* UPATCH_BINARY_ID_MAGIC */
+	__le32		version;	/* UPATCH_BINARY_ID_VERSION */
+	__le32		nr_ids;
+	__le32		reserved;
+};
+
+struct upatch_binary_id {
+	__le32		path_len;
+	__le32		build_id_len;
 };
 
 

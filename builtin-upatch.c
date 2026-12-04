@@ -49,6 +49,7 @@
 #include "util/help.h"
 #include "util/io.h"
 #include "util/java_agent.h"
+#include "util/upatch_so.h"
 #include "util/json.h"
 #include "util/kernel_abi.h"
 #include "util/identity.h"
@@ -449,11 +450,81 @@ static char *printable(char *s)
 	return s;
 }
 
+/*
+ * The binaries the attach metadata requires at one build, none where
+ * there is no metadata or it does not parse: info shows what there is.
+ */
+static void info_required_builds(const struct upatch *u, const void *attach, __u32 attach_len,
+				 struct binary_ids *binaries)
+{
+	struct prog_spec *specs;
+
+	binaries->nr = 0;
+	if (!attach || attach_metadata_parse(attach, attach_len, u->hdr.nr_maps, u->hdr.nr_progs,
+					     &specs, binaries))
+		return;
+	prog_specs_free(specs, u->hdr.nr_progs);
+}
+
+static void info_libraries_json(struct json_emit *e, const struct upatch *u)
+{
+	const struct upatch_so *so;
+	char name[UPATCH_SO_NAME_MAX];
+	__u32 i;
+
+	json_arr_open(e, "libraries");
+	for (i = 0; (so = upatch_signed_so(u, i)); i++) {
+		if (span_to_str(name, sizeof(name), so->name, so->name_len))
+			continue;
+		json_obj_open(e);
+		json_kv_string(e, "name", name);
+		json_kv_int(e, "len", so->len);
+		json_obj_close(e);
+	}
+	json_arr_close(e);
+}
+
+static void info_required_builds_json(struct json_emit *e, const struct binary_ids *binaries)
+{
+	__u32 i;
+
+	json_arr_open(e, "required_builds");
+	for (i = 0; i < binaries->nr; i++)
+		json_str_lossy(e, binaries->id[i].path, binaries->id[i].path_len);
+	json_arr_close(e);
+}
+
+static void info_libraries_print(const struct upatch *u)
+{
+	const struct upatch_so *so;
+	char name[UPATCH_SO_NAME_MAX];
+	__u32 i;
+
+	for (i = 0; (so = upatch_signed_so(u, i)); i++)
+		if (!span_to_str(name, sizeof(name), so->name, so->name_len))
+			printf("  %-22s %s, %u bytes\n", "Library:", name, so->len);
+}
+
+static void info_required_builds_print(const struct binary_ids *binaries)
+{
+	char path[UPATCH_UPROBE_PATH_MAX];
+	__u32 i;
+
+	for (i = 0; i < binaries->nr; i++) {
+		const struct binary_id *id = &binaries->id[i];
+
+		if (!span_to_str(path, sizeof(path), id->path, id->path_len))
+			printf("  %-22s %s\n", "Required build:", printable(path));
+	}
+}
+
 static int cmd_upatch_info(int argc, const char **argv)
 {
 	char name[UPATCH_NAME_MAX + 1];	/* not NUL-term on disk */
 	const __u8 *unload_payload;
+	struct binary_ids binaries;
 	char file[PATH_MAX];
+	const void *attach;
 	struct upatch u;
 	const char *path = NULL;
 	struct opt_parser p;
@@ -494,7 +565,8 @@ static int cmd_upatch_info(int argc, const char **argv)
 	}
 
 	upatch_header_name(&u, name);
-	upatch_signed_attach(&u, &attach_len);
+	attach = upatch_signed_attach(&u, &attach_len);
+	info_required_builds(&u, attach, attach_len, &binaries);
 	upatch_signed_jar(&u, &jar_len);
 	unload_payload = upatch_signed_unload_payload(&u);
 
@@ -528,6 +600,8 @@ static int cmd_upatch_info(int argc, const char **argv)
 		}
 		json_kv_int(&e, "attach_metadata_len", attach_len);
 		json_kv_int(&e, "jar_len", jar_len);
+		info_libraries_json(&e, &u);
+		info_required_builds_json(&e, &binaries);
 		if (unload_payload) {
 			hex_encode(unload_payload, 32, payload_hex);
 			json_kv_string(&e, "unload_payload_sha256", payload_hex);
@@ -606,6 +680,8 @@ static int cmd_upatch_info(int argc, const char **argv)
 		printf("  %-22s (none)\n", "Attach metadata:");
 	if (jar_len)
 		printf("  %-22s %u bytes\n", "Java agent jar:", jar_len);
+	info_libraries_print(&u);
+	info_required_builds_print(&binaries);
 	if (unload_payload) {
 		printf("  %-22s ", "Unload payload:");
 		print_sha256_hex(unload_payload);
@@ -2158,6 +2234,7 @@ err:
 }
 
 static int remove_pin_dir(const char *name);
+static int so_dir_remove(const char *name);
 
 /*
  * The value `upatch unload` checks and every undo pass compares with the
@@ -2480,10 +2557,40 @@ static int upatch_payload_check(const struct signed_load *sl)
  * open target fds stay live through link creation to prevent
  * pathname replacement races.
  */
+/*
+ * Offsets a program holds in its .rodata, such as those of the mmap()
+ * and dlopen() a uprobe enters, are those of one build: in another, the
+ * process would run whatever lies there.
+ */
+static int required_builds_check(const struct binary_ids *binaries)
+{
+	char path[UPATCH_UPROBE_PATH_MAX];
+	struct stat st, opened_stat;
+	__u32 i;
+
+	for (i = 0; i < binaries->nr; i++) {
+		const struct binary_id *id = &binaries->id[i];
+		int fd, ret;
+
+		ret = span_to_str(path, sizeof(path), id->path, id->path_len);
+		if (ret)
+			return ret;
+		fd = open_binary(path, &st, &opened_stat);
+		if (fd < 0)
+			return fd;
+		ret = binary_build_check(fd, id->build_id, id->build_id_len);
+		close(fd);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int upatch_attach_prepare(struct signed_load *sl)
 {
 	struct op_report *rep = sl->rep;
 	const struct upatch *u = sl->u;
+	struct binary_ids binaries;
 	const void *attach;
 	__u32 attach_len;
 	int ret;
@@ -2499,8 +2606,8 @@ static int upatch_attach_prepare(struct signed_load *sl)
 			 "attach metadata not signed");
 		return 1;
 	}
-	ret = prog_specs_parse(attach, attach_len, u->hdr.nr_maps,
-			       u->hdr.nr_progs, &sl->prog_specs);
+	ret = attach_metadata_parse(attach, attach_len, u->hdr.nr_maps, u->hdr.nr_progs,
+				    &sl->prog_specs, &binaries);
 	if (ret) {
 		pr_err("upatch program metadata rejected: %s",
 		       strerror(-ret));
@@ -2516,6 +2623,14 @@ static int upatch_attach_prepare(struct signed_load *sl)
 		       cat, strerror(-ret));
 		rep_fail(rep, "target_verify", cat, -ret,
 			 "uprobe target verification failed");
+		return 1;
+	}
+	ret = required_builds_check(&binaries);
+	if (ret) {
+		const char *cat = cat_from_target_errno(-ret);
+
+		pr_err("required build verification failed (%s): %s", cat, strerror(-ret));
+		rep_fail(rep, "target_verify", cat, -ret, "required build verification failed");
 		return 1;
 	}
 	return 0;
@@ -2786,6 +2901,46 @@ static int upatch_attach(const struct signed_load *sl)
 	return 1;
 }
 
+static void upatch_so_undo(const struct signed_load *sl)
+{
+	int ret;
+
+	if (!upatch_signed_so(sl->u, 0))
+		return;
+	ret = so_dir_remove(sl->upatch_name);
+	if (ret)
+		pr_warn("upatch load: cannot remove the libraries of %s: %s",
+			sl->upatch_name, strerror(-ret));
+}
+
+/*
+ * The libraries a uprobe makes a process load, in place before the
+ * uprobe attaches, so that the first hit finds them. The directory is
+ * emptied first: a load that was stopped may have left a library there
+ * that this artifact does not carry.
+ */
+static int upatch_so_prepare(const struct signed_load *sl)
+{
+	const struct upatch_so *so;
+	char name[UPATCH_SO_NAME_MAX];
+	int ret = 0;
+	__u32 i;
+
+	if (!upatch_signed_so(sl->u, 0))
+		return 0;
+	ret = so_dir_remove(sl->upatch_name);
+	for (i = 0; !ret && (so = upatch_signed_so(sl->u, i)); i++) {
+		ret = span_to_str(name, sizeof(name), so->name, so->name_len);
+		if (!ret)
+			ret = upatch_so_install(sl->upatch_name, name, so->so, so->len);
+	}
+	if (!ret)
+		return 0;
+	upatch_so_undo(sl);
+	rep_fail(sl->rep, "pin", "unknown", -ret, "cannot install the libraries");
+	return 1;
+}
+
 static int signed_load_run(struct signed_load *sl)
 {
 	const struct upatch *u = sl->u;
@@ -2799,9 +2954,13 @@ static int signed_load_run(struct signed_load *sl)
 		return 1;
 	if (sl->verify_only)
 		return 0;
-	if (loader_ctx_alloc(sl) || loader_ctx_bind_policy_maps(sl) ||
-	    loader_run(sl) || upatch_attach(sl))
+	if (upatch_so_prepare(sl))
 		return 1;
+	if (loader_ctx_alloc(sl) || loader_ctx_bind_policy_maps(sl) ||
+	    loader_run(sl) || upatch_attach(sl)) {
+		upatch_so_undo(sl);
+		return 1;
+	}
 
 	pin_upatch_maps(sl->cx, u->hdr.nr_maps, sl->shared_policy_map_idx,
 			sl->shared_socket_policy_map_idx, sl->upatch_name);
@@ -3369,6 +3528,19 @@ static int wipe_dir_flat(const char *dir)
 	return 0;
 }
 
+/* The directory of the libraries of name removed; 0 also when there is none. */
+static int so_dir_remove(const char *name)
+{
+	char dir[PATH_MAX];
+	int ret;
+
+	ret = upatch_so_path(dir, sizeof(dir), name, NULL);
+	if (ret)
+		return ret;
+	ret = wipe_dir_flat(dir);
+	return ret == -ENOENT ? 0 : ret;
+}
+
 /*
  * 1 when the upatch has its pin directory, loaded or part way there, 0
  * when it has none, otherwise -errno: a pin directory that cannot be
@@ -3415,7 +3587,10 @@ static int remove_pin_dir(const char *name)
 		if (ret)
 			return ret;
 	}
-	return wipe_dir_flat(dir);
+	ret = wipe_dir_flat(dir);
+	if (!ret)
+		ret = so_dir_remove(name);
+	return ret;
 }
 
 /*

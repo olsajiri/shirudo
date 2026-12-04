@@ -245,6 +245,7 @@ UTIL_SRCS := \
     util/xdp.c \
     util/measured.c \
     util/java_agent.c \
+    util/upatch_so.c \
     util/keyring.c \
     util/keys.c \
     util/identity.c \
