@@ -10,7 +10,16 @@
 
 #include <stddef.h>
 
+#include <libelf.h>
+
 /* shirudo's local version of libbpf's libbpf_internal.h. */
+struct elf_fd {
+	Elf *elf;
+	int fd;
+};
+
+int elf_open(const char *binary_path, struct elf_fd *elf_fd);
+void elf_close(struct elf_fd *elf_fd);
 int elf_resolve_pattern_offsets(const char *binary_path,
 				const char *pattern,
 				unsigned long **poffsets,

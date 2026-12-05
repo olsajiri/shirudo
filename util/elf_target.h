@@ -31,6 +31,19 @@ int elf_build_id_fd(int fd,
 		    __u8 build_id[UPATCH_BUILD_ID_MAX],
 		    __u32 *build_id_len);
 
+/**
+ * elf_func_vaddr() - address of an exported function in an ELF file
+ * @path: the ELF file
+ * @name: the function
+ * @vaddr: its address, relative to where the file maps
+ *
+ * The dynamic symbols are searched first, then the static ones.
+ *
+ * Return: 0, -ENOENT when the file has no such function, -EINVAL when the
+ * symbol is no function, as an IFUNC is not, or -errno.
+ */
+int elf_func_vaddr(const char *path, const char *name, __u64 *vaddr);
+
 void elf_target_free(struct elf_target *target);
 
 #endif /* SHIRUDO_ELF_TARGET_H */

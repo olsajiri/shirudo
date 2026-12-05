@@ -18,6 +18,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <bpf/libbpf.h>
+
 #include <shirudo/misc.h>
 #include <shirudo/overflow.h>
 
@@ -140,6 +142,107 @@ int elf_build_id_fd(int fd,
 		err = elf_build_id(elf, build_id, build_id_len);
 	elf_end(elf);
 	return err;
+}
+
+static int open_elf(const char *path, struct elf_fd *f)
+{
+	int ret = elf_open(path, f);
+
+	/* libbpf reports a file libelf cannot read with a code of its own. */
+	if (ret)
+		return ret <= -__LIBBPF_ERRNO__START ? -EINVAL : ret;
+	if (elf_kind(f->elf) == ELF_K_ELF)
+		return 0;
+	elf_close(f);
+	return -EINVAL;
+}
+
+struct exported_func {
+	const char	*name;
+	__u64		vaddr;
+};
+
+static int take_exported_func(const GElf_Sym *sym, const char *name, void *ctx)
+{
+	__u32 bind = GELF_ST_BIND(sym->st_info);
+	struct exported_func *func = ctx;
+
+	if ((bind != STB_GLOBAL && bind != STB_WEAK) || strcmp(name, func->name))
+		return 0;
+	/* An IFUNC's address is its resolver's, not the function's. */
+	if (GELF_ST_TYPE(sym->st_info) != STT_FUNC)
+		return -EINVAL;
+	func->vaddr = sym->st_value;
+	return 1;
+}
+
+/* 0 to go on, a positive value to end the walk, or -errno. */
+typedef int (*elf_sym_fn)(const GElf_Sym *sym, const char *name, void *ctx);
+
+static int scn_each_sym(Elf *elf, Elf_Scn *scn, const GElf_Shdr *sh, elf_sym_fn fn, void *ctx)
+{
+	Elf_Data *data = elf_getdata(scn, NULL);
+	size_t i, nr;
+
+	if (!data || !sh->sh_entsize)
+		return -EINVAL;
+	nr = sh->sh_size / sh->sh_entsize;
+	for (i = 0; i < nr; i++) {
+		const char *name;
+		GElf_Sym sym;
+		int ret;
+
+		if (!gelf_getsym(data, (int)i, &sym))
+			return -EINVAL;
+		if (sym.st_shndx == SHN_UNDEF || !sym.st_value)
+			continue;
+		name = elf_strptr(elf, sh->sh_link, sym.st_name);
+		if (!name)
+			continue;
+		ret = fn(&sym, name, ctx);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/* Calls fn on each defined symbol of the symbol tables of sh_type. */
+static int elf_each_sym(Elf *elf, __u32 sh_type, elf_sym_fn fn, void *ctx)
+{
+	Elf_Scn *scn = NULL;
+	int ret = 0;
+
+	while (!ret && (scn = elf_nextscn(elf, scn))) {
+		GElf_Shdr sh;
+
+		if (!gelf_getshdr(scn, &sh))
+			return -EINVAL;
+		if (sh.sh_type == sh_type)
+			ret = scn_each_sym(elf, scn, &sh, fn, ctx);
+	}
+	return ret;
+}
+
+int elf_func_vaddr(const char *path, const char *name, __u64 *vaddr)
+{
+	static const __u32 types[] = { SHT_DYNSYM, SHT_SYMTAB };
+	struct exported_func func = { .name = name };
+	struct elf_fd elf;
+	int ret;
+	__u32 t;
+
+	ret = open_elf(path, &elf);
+	if (ret)
+		return ret;
+	for (t = 0; !ret && t < ARRAY_SIZE(types); t++)
+		ret = elf_each_sym(elf.elf, types[t], take_exported_func, &func);
+	elf_close(&elf);
+	if (ret < 0)
+		return ret;
+	if (!ret)
+		return -ENOENT;
+	*vaddr = func.vaddr;
+	return 0;
 }
 
 /* The resolved offsets are counted in a __u32. */
