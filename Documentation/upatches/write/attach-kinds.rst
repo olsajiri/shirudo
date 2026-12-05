@@ -346,6 +346,29 @@ several functions sends each of them to the one replacement. Only the
 integer argument registers survive the first call (R26 in
 :doc:`/security/threat-model`).
 
+A ``uprobe.multi.s`` on glibc's dynamic linker can make it load a
+library the upatch ships wherever a process asks for the library's
+``DT_SONAME``, in place of the build on disk: ``shirudo build
+--redirect-so <library.so>`` puts the library in the ``SLIB`` section,
+and its ``DT_SONAME`` and installed path in ``.rodata``. The program
+calls nothing of libc, so the upatch requires no build of it.
+:src:`upatches/so-redirect/so_redirect.h` holds the program side. At the
+entry of ``_dl_map_new_object()``, which the linker calls for every
+library it has not loaded yet (a ``DT_NEEDED`` entry, ``dlopen()``,
+``LD_PRELOAD``) before it searches its paths, the program reads the name
+in ``rsi``. When the last component of the name is the ``DT_SONAME``, it
+writes the installed path to a read-only page it maps once per process
+with ``bpf_user_anon_mmap()`` and ``bpf_copy_to_user()``, and points
+``rsi`` at that page. The linker then opens that file and copies the
+name, and a later request for the soname finds the loaded library by its
+``DT_SONAME``. The function is internal to ``ld.so``, so the builder
+takes its offset from the debug file of a stripped linker (see "Reading
+the binary of a uprobe" in :doc:`/reference/cli/build`), and the
+uprobe's build ID pins the upatch to that one build of ``ld.so``.
+Processes that are already running, static binaries and other dynamic
+linkers keep the library they have (R27 in
+:doc:`/security/threat-model`).
+
 .. list-table::
    :header-rows: 1
    :widths: 40 60

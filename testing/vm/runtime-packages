@@ -2,6 +2,7 @@ ca-certificates
 default-jre-headless
 e2fsprogs
 keyutils
+libc6-dbg
 libelf1t64
 libjson-c5
 libluajit-5.1-2

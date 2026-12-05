@@ -403,6 +403,14 @@ signed config image.
        program then runs the library's ``fooFunc`` in place of its own
        on the main thread and on a second one, and after the unload it
        runs its own again and the directory is gone
+   * - ``t3122-so-redirect``
+     - A ``uprobe.multi.s`` upatch on the dynamic linker built with
+       ``--redirect-so`` installs its library sealed in its directory
+       under ``/run/shirudo-so``. A program then loads it in place of the
+       original for its ``DT_NEEDED`` entry and for ``dlopen()`` of the
+       soname and of an absolute path, with ``LD_LIBRARY_PATH`` or
+       ``LD_PRELOAD`` naming the original too, and after the unload it
+       loads the original again and the directory is gone
 
 ``tpm`` (4)
 ~~~~~~~~~~~

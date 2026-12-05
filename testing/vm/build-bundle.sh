@@ -420,11 +420,14 @@ build_payload_in_container()
 }
 
 # The func-replace fixture bakes the offsets of the libc its target runs,
-# which is the runtime image's, not the build host's. Its uprobe program
-# is for x86-64 only.
+# and the so-redirect fixture the offset of a function inside its dynamic
+# linker, from the debug file libc6-dbg installs: the runtime image's, not
+# the build host's. Their uprobe programs are for x86-64 only.
 copy_runtime_libc()
 {
 	local libc=/usr/lib/x86_64-linux-gnu/libc.so.6
+	local ld=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+	local id debug
 
 	[[ "$TEST_VM_ARCH" == x86_64 ]] || return 0
 	# shellcheck source=testing/vm/guestfs.sh
@@ -432,8 +435,18 @@ copy_runtime_libc()
 	guestfs_setup
 	mkdir -p "$FIXTURE_WORK/sysroot${libc%/*}"
 	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
-		download "$libc" "$FIXTURE_WORK/sysroot$libc" ||
-		die "cannot read $libc of $RUNTIME_IMAGE"
+		download "$libc" "$FIXTURE_WORK/sysroot$libc" : \
+		download "$ld" "$FIXTURE_WORK/sysroot$ld" ||
+		die "cannot read $libc and $ld of $RUNTIME_IMAGE"
+	id="$(readelf -n "$FIXTURE_WORK/sysroot$ld" |
+		awk '/Build ID:/ { print $3; exit }')" ||
+		die "cannot read the build ID of $ld"
+	[[ ${#id} -gt 2 ]] || die "$ld of $RUNTIME_IMAGE has no build ID"
+	debug="/usr/lib/debug/.build-id/${id:0:2}/${id:2}.debug"
+	mkdir -p "$FIXTURE_WORK/sysroot${debug%/*}"
+	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
+		download "$debug" "$FIXTURE_WORK/sysroot$debug" ||
+		die "cannot read $debug, the debug file of $ld, of $RUNTIME_IMAGE"
 }
 
 command -v flock >/dev/null 2>&1 ||

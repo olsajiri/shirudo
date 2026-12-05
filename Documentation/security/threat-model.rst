@@ -40,7 +40,7 @@ Every entry has a stable ID that commits, issues and other pages cite:
      - Adversaries.
    * - T1 to T16
      - Threats shirudo addresses, each with a fact box.
-   * - R1 to R26
+   * - R1 to R27
      - Residual risks: known and bounded limits of the mechanisms.
    * - U1 to U20
      - Threats to resolve: gaps in the code that are not closed yet.
@@ -1717,6 +1717,17 @@ differs. The uprobe finds libc and the library in the process by
 file name, so a process that maps another file of that name, as one in
 a container does, is redirected into it (R26).
 
+A BPF upatch built with ``--redirect-so`` carries a library the same way
+and requires no build of libc. Its uprobe on the dynamic
+linker's ``_dl_map_new_object()`` replaces the name a process asks for
+with the installed path, which it writes to a read-only page with the
+same kfuncs; it calls nothing in the process and enters no code. The
+path and the ``DT_SONAME`` it matches are in the program's signed
+``.rodata``, and the path names the sealed file, so root can neither aim
+the redirect at another file nor change the one it opens. The uprobe's
+build ID ties the offset to one build of ``ld.so``: the target refuses
+the load with ``binary_mismatch`` on another (R27).
+
 .. rst-class:: facts
 
 :Adversary: ADV-B, root on the target without the signing key
@@ -1727,9 +1738,9 @@ a container does, is redirected into it (R26).
    ``binary_mismatch`` for another libc; ``EACCES`` on the library
 :Counters: ``BpfWriteUser``; ``SealWrite``, ``SealUnlink``,
    ``SealRename``, ``SealSetattr``, ``SealXattr`` for the library
-:Tests: ``t3121``
+:Tests: ``t3121``, ``t3122``
 :Proofs: ``upatch-signed-sections``
-:Residual: R26
+:Residual: R26, R27
 
 Residual risks
 --------------
@@ -2196,6 +2207,22 @@ R26 A replaced function trusts the process's own mappings
    a function that takes floating-point or vector arguments gets them
    clobbered on its first call on a thread. ``upatch get`` shows the
    resolutions that failed in the ``replace_errors`` map.
+
+R27 A redirected library replaces the original in every new process
+   The uprobe of a ``--redirect-so`` upatch sends every process that
+   asks for the ``DT_SONAME`` to the shipped library, and the builder
+   checks no more than that the library has one. A library whose symbols
+   or versions differ from the original's fails in each process at
+   relocation time, on every program of the host that links it. The
+   redirect reaches only loads after the probe attaches: a process that
+   already mapped the original keeps it, and static binaries and a
+   dynamic linker of another build, as one in a container image, never
+   see it. Each process keeps the one page the uprobe mapped for the
+   path, and the library stays mapped after an unload. A new glibc
+   build changes the build ID of ``ld.so``, after which the target
+   refuses to load the upatch until it is rebuilt against the new
+   build's debug file. ``upatch get`` shows the redirects and the ones
+   that failed in the ``redirect_counts`` map.
 
 U1 Verification passes without a pinned key or an expected state
    :Affects: ``shirudo attest verify``.
