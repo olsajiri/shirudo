@@ -392,6 +392,7 @@ BUILD_SRCS := \
     tools/shirudo-build/package.c \
     tools/shirudo-build/uprobe-source.c \
     tools/shirudo-build/usdt-build.c \
+    tools/shirudo-build/replace.c \
     tools/shirudo-build/vmlinux.c \
     tools/shirudo-build/bpm-build.c \
     tools/shirudo-build/bpm-publish.c \
@@ -486,6 +487,15 @@ endif
 
 .PHONY: FORCE_VMLINUX_BTF
 FORCE_VMLINUX_BTF:
+
+# The x86-64 replacement trampoline shirudo-build bakes into a
+# --replace-func upatch, assembled with the clang shirudo-build runs so
+# its bytes match that toolchain.
+STUB_BYTES_H := tools/shirudo-build/stub_bytes.h
+$(STUB_BYTES_H): tools/shirudo-build/stub.S tools/shirudo-build/gen-stub.sh
+	@printf '  GEN     $@\n'
+	$(Q)CLANG='$(SHIRUDO_CLANG_PATH)' sh tools/shirudo-build/gen-stub.sh $< $@
+$(call obj,tools/shirudo-build/replace.o): $(STUB_BYTES_H)
 
 # ----- phase 3: compile rules -------------------------------------
 

@@ -88,6 +88,7 @@
 config.mk
 config-target.mk
 util/version_id.c
+tools/shirudo-build/stub_bytes.h
 
 # Editor / OS noise
 *.swp

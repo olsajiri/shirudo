@@ -13,6 +13,7 @@
 #include <shirudo/misc.h>
 
 struct upatch_config;
+struct replace_func;
 struct upatch_policy_label_entry;
 struct uprobe_source;
 
@@ -27,6 +28,7 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		       const struct upatch_policy_label_entry *policies,
 		       __u32 nr_policies, const struct upatch_config *config,
 		       struct uprobe_source *uprobe_src,
+		       const struct replace_func *replace,
 		       const char *pkey_path, const char *cert_path);
 
 int build_package_unload(const char *name,
