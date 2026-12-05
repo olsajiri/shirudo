@@ -26,6 +26,7 @@
 #include "image.h"
 #include "malloc.h"
 #include "package.h"
+#include "replace.h"
 #include "paths.h"
 #include "sign.h"
 #include "upatch.h"
@@ -50,6 +51,9 @@ enum build_opt {
 	BUILD_EMIT_ARTIFACTS,
 	BUILD_SYSROOT,
 	BUILD_UPROBE_FILE,
+	BUILD_REPLACE_SO,
+	BUILD_REPLACE_SYM,
+	BUILD_LIBC,
 };
 
 static const struct opt_spec build_opts[] = {
@@ -88,6 +92,15 @@ static const struct opt_spec build_opts[] = {
 	[BUILD_UPROBE_FILE] = { "--uprobe-file", 0, OPT_REPEAT,
 		"<path>=<file>", "read <file> for the uprobe binary <path>, "
 		"over --sysroot (repeatable)" },
+	[BUILD_REPLACE_SO] = { "--replace-so", 0, 0, "<library.so>",
+		"ship the library whose function the uprobe redirects the "
+		"process to; takes --replace-sym and --libc" },
+	[BUILD_REPLACE_SYM] = { "--replace-sym", 0, 0, "<function>",
+		"the function of --replace-so the process runs instead" },
+	[BUILD_LIBC] = { "--libc", 0, 0, "<libc.so.6>",
+		"the target's libc, whose mmap() and dlopen() the uprobe "
+		"calls, read like a uprobe binary; the target refuses a load "
+		"where it differs" },
 };
 
 static const struct help_section build_sections[] = {
@@ -215,6 +228,7 @@ static int build_upatch_main(int argc, const char **args,
 	char output_buf[PATH_MAX];
 	char name_buf[256];
 	const char *bpf_o;
+	struct replace_spec replace = {};
 	int emit_artifacts = 0;
 	bool java = false;
 	int pkey_explicit = 0;
@@ -280,6 +294,15 @@ static int build_upatch_main(int argc, const char **args,
 				return 1;
 			}
 			break;
+		case BUILD_REPLACE_SO:
+			replace.so_path = p.value;
+			break;
+		case BUILD_REPLACE_SYM:
+			replace.sym = p.value;
+			break;
+		case BUILD_LIBC:
+			replace.libc_path = p.value;
+			break;
 		case OPT_ARG:
 			if (input) {
 				opt_usage(&p, "unexpected argument '%s'",
@@ -300,6 +323,12 @@ static int build_upatch_main(int argc, const char **args,
 	}
 	if (!unload_name && !input) {
 		opt_usage(&p, "takes <input.bpf.c|.bpf.o|.jar> or --unload <upatch-name>");
+		return EXIT_USAGE;
+	}
+	if ((replace.so_path || replace.sym || replace.libc_path) &&
+	    (!replace.so_path || !replace.sym || !replace.libc_path ||
+	     unload_name)) {
+		opt_usage(&p, "--replace-so, --replace-sym and --libc go together, without --unload");
 		return EXIT_USAGE;
 	}
 	if (java && (!unload_name || !payload_sha256_hex)) {
@@ -480,8 +509,9 @@ static int build_upatch_main(int argc, const char **args,
 	}
 
 	usrc->one_upatch = true;
-	ret = build_package_load(bpf_o, src_path, output, name,
-				 NULL, 0, usrc, pkey, cert);
+	ret = build_package_load(bpf_o, src_path, output, name, NULL, 0, usrc,
+				 replace.so_path ? &replace : NULL, pkey,
+				 cert);
 
 	if (temp_bpf_o) {
 		unlink(temp_bpf_o);

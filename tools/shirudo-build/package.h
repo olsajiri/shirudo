@@ -10,6 +10,7 @@
 
 #include <shirudo/misc.h>
 
+struct replace_spec;
 struct upatch_policy_label_entry;
 struct uprobe_source;
 
@@ -18,6 +19,7 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		       const char *out_upatch, const char *upatch_name,
 		       const struct upatch_policy_label_entry *policies,
 		       __u32 nr_policies, struct uprobe_source *uprobe_src,
+		       const struct replace_spec *replace,
 		       const char *pkey_path, const char *cert_path);
 
 int build_package_unload(const char *name,

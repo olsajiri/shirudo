@@ -1989,7 +1989,8 @@ a proof covers.
    * - :src:`util/crypto_openssl.c`, :src:`util/curl.c`,
        :src:`util/elf_target.c`, :src:`util/kernel_abi.c`,
        :src:`util/nv_writer.c`, :src:`util/sign.c`,
-       :src:`util/tls_openssl.c`, :src:`util/upatch_decode.c`
+       :src:`util/tls_openssl.c`, :src:`util/upatch_decode.c`,
+       :src:`tools/shirudo-build/replace.c`
      - Mostly calls into a library a harness would have to model whole:
        OpenSSL, libcurl, libelf, the BTF reader of libbpf and LuaJIT
    * - :src:`util/format.c`, :src:`util/help.c`, :src:`util/report.c`,

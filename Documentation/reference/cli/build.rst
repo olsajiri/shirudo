@@ -27,6 +27,8 @@ Usage
                  [--vmlinux <vmlinux-h>] [--extra-cflags <flags>]
                  [--sysroot <dir>] [--uprobe-file <path>=<file>]...
                  [--emit-artifacts]
+                 [--replace-so <library.so> --replace-sym <function>
+                  --libc <libc.so.6>]
    shirudo build --unload <name> [-o <output> | --output <output>]
                  [--payload-sha256 <digest> [--java]]
                  [--keys-dir <dir> | --keys-dir=<dir>]
@@ -233,6 +235,31 @@ Options
      - off
      - Keep the compiled object as ``<output without .upatch>.o`` and
        print the emitted paths on standard output.
+   * - ``--replace-so``
+     - ``<library.so>``
+     - none
+     - Ship the library in the ``SLIB`` section, for a uprobe that
+       redirects calls to a function in it. The library is signed
+       under its file name, which the target installs it by in
+       ``/run/shirudo-so/<name of the upatch>``: 1 to 63 characters of
+       ``[A-Za-z0-9._-]``, not starting with ``.``. That path goes into
+       the ``replace_so_path`` rodata variable, and the builder refuses
+       one of 128 bytes or more. Takes ``--replace-sym`` and
+       ``--libc``, not ``--unload``.
+   * - ``--replace-sym``
+     - ``<function>``
+     - none
+     - The function of ``--replace-so`` the process runs instead. Its
+       address goes into the ``replace_sym_off`` rodata variable.
+   * - ``--libc``
+     - ``<libc.so.6>``
+     - none
+     - The target's libc, by its path on the target, which the upatch
+       records. The builder reads it as it reads the binary of a uprobe,
+       from a ``--uprobe-file`` or the ``--sysroot``, writes the
+       addresses of ``mmap()`` and ``dlopen()`` in it to rodata and
+       records its build ID in the ``UPBI`` block of the attach
+       metadata, which the target checks on load.
    * - ``--unload``
      - ``<name>``
      - none
