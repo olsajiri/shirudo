@@ -251,7 +251,11 @@ signed config image.
        ``--sysroot``, an absolute link resolved there, and refuse a
        ``--uprobe-file`` no section reads; the functions of a stripped
        binary come from its debug file, and a debug file given as the
-       binary is refused
+       binary is refused; ``--redirect-so`` ships a library in the
+       ``SLIB`` section under its file name, without a ``UPBI`` block,
+       writes its ``DT_SONAME`` and installed path to rodata, and
+       refuses a library without a ``DT_SONAME``, with a file name a
+       library may not have or with a path the rodata does not hold
    * - ``t3008-override-metadata``
      - kprobe override and ``fmod_ret`` attach metadata
    * - ``t3009-netfilter-metadata``

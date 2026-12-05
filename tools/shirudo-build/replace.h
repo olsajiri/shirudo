@@ -2,8 +2,9 @@
 /*
  * Copyright (c) 2026 Authors of shirudo
  *
- * What the builder bakes into a upatch that replaces a function in a
- * process: the shared library it ships and the offsets its uprobe needs.
+ * What the builder bakes into a upatch that ships a shared library: the
+ * library and what its uprobe needs to replace a function with the
+ * library's or to have the dynamic linker load it in place of another.
  */
 
 #ifndef SHIRUDO_BUILD_REPLACE_H
@@ -14,10 +15,12 @@
 struct bpf_object;
 struct uprobe_source;
 
+/* Either so_path, sym and libc_path, or redirect_so alone. */
 struct replace_spec {
 	const char	*so_path;	/* the replacement library */
 	const char	*sym;		/* the function in it */
 	const char	*libc_path;	/* the libc of the target */
+	const char	*redirect_so;	/* loaded for its DT_SONAME */
 };
 
 /*
@@ -47,5 +50,16 @@ void replace_out_free(struct replace_out *out);
 int replace_prepare(struct bpf_object *obj, const char *name,
 		    const struct replace_spec *spec, struct uprobe_source *src,
 		    struct replace_out *out) __must_check;
+
+/*
+ * The SLIB section of the library at so_path into *out, which the caller
+ * zeroed, and the rodata the uprobe of the upatch named name reads set
+ * in obj: where the target installs the library and the library's
+ * DT_SONAME. 0, -ENOENT for a library without DT_SONAME or a rodata
+ * variable missing, -EINVAL or -ENAMETOOLONG for one of the wrong kind
+ * or size, or -errno.
+ */
+int redirect_prepare(struct bpf_object *obj, const char *name,
+		     const char *so_path, struct replace_out *out) __must_check;
 
 #endif /* SHIRUDO_BUILD_REPLACE_H */

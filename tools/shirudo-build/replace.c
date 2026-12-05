@@ -2,7 +2,9 @@
 /*
  * Copyright (c) 2026 Authors of shirudo
  *
- * The SLIB section and the rodata of a function-replacing upatch.
+ * The SLIB section and the rodata of a upatch that ships a library: one
+ * whose uprobe replaces a function with the library's, and one whose
+ * uprobe on the dynamic linker loads the library in place of another.
  */
 
 #include <errno.h>
@@ -32,8 +34,9 @@
 #include "uprobe-source.h"
 
 /*
- * The sizes of the rodata the uprobe reads; upatches/func-replace
- * declares the variables with the same names and sizes.
+ * The sizes of the rodata the uprobe reads; upatches/func-replace and
+ * upatches/so-redirect declare the variables with the same names and
+ * sizes.
  */
 #define REPLACE_PATH_MAX	128u
 #define REPLACE_NAME_MAX	64u
@@ -402,4 +405,98 @@ int replace_prepare(struct bpf_object *obj, const char *name,
 	if (ret)
 		replace_out_free(out);
 	return ret;
+}
+
+static int dynamic_soname(Elf *elf, Elf_Scn *scn, const GElf_Shdr *sh,
+			  char *buf, size_t cap)
+{
+	Elf_Data *data = elf_getdata(scn, NULL);
+	size_t i, nr;
+
+	if (!data || !sh->sh_entsize)
+		return -ENOENT;
+	nr = sh->sh_size / sh->sh_entsize;
+	for (i = 0; i < nr; i++) {
+		const char *soname;
+		GElf_Dyn dyn;
+
+		if (!gelf_getdyn(data, (int)i, &dyn))
+			return -EINVAL;
+		if (dyn.d_tag == DT_NULL)
+			break;
+		if (dyn.d_tag != DT_SONAME)
+			continue;
+		soname = elf_strptr(elf, sh->sh_link, dyn.d_un.d_val);
+		if (!soname || !soname[0] || strchr(soname, '/'))
+			return -EINVAL;
+		return strscpy(buf, soname, cap) < 0 ? -ENAMETOOLONG : 0;
+	}
+	return -ENOENT;
+}
+
+/* The DT_SONAME of the library at path, which rtld matches names to. */
+static int elf_soname(const char *path, char *buf, size_t cap)
+{
+	Elf_Scn *scn = NULL;
+	int fd, ret = -ENOENT;
+	Elf *elf;
+
+	if (elf_version(EV_CURRENT) == EV_NONE)
+		return -EINVAL;
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	elf = elf_begin(fd, ELF_C_READ_MMAP, NULL);
+	if (!elf || elf_kind(elf) != ELF_K_ELF) {
+		ret = -EINVAL;
+		goto out;
+	}
+	while ((scn = elf_nextscn(elf, scn))) {
+		GElf_Shdr sh;
+
+		if (!gelf_getshdr(scn, &sh)) {
+			ret = -EINVAL;
+			break;
+		}
+		if (sh.sh_type == SHT_DYNAMIC) {
+			ret = dynamic_soname(elf, scn, &sh, buf, cap);
+			break;
+		}
+	}
+out:
+	if (elf)
+		elf_end(elf);
+	close(fd);
+	return ret;
+}
+
+int redirect_prepare(struct bpf_object *obj, const char *name,
+		     const char *so_path, struct replace_out *out)
+{
+	char path[REPLACE_PATH_MAX], soname[REPLACE_NAME_MAX];
+	const char *lib = library_name(so_path);
+	int ret;
+
+	if (!lib)
+		return -EINVAL;
+	ret = elf_soname(so_path, soname, sizeof(soname));
+	if (ret) {
+		pr_err("cannot read the DT_SONAME of %s: %s", so_path,
+		       ret == -ENOENT ? "the library has none" :
+		       strerror(-ret));
+		return ret;
+	}
+	ret = installed_path(name, lib, path);
+	if (ret)
+		return ret;
+	ret = rodata_set_str(obj, "redirect_path", path, REPLACE_PATH_MAX);
+	if (!ret)
+		ret = rodata_set_str(obj, "redirect_soname", soname,
+				     REPLACE_NAME_MAX);
+	if (ret) {
+		pr_err("cannot set the redirect rodata of %s: %s", name,
+		       strerror(-ret));
+		return ret;
+	}
+	return compose_section(so_path, lib, out);
 }

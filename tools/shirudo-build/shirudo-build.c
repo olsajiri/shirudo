@@ -54,6 +54,7 @@ enum build_opt {
 	BUILD_REPLACE_SO,
 	BUILD_REPLACE_SYM,
 	BUILD_LIBC,
+	BUILD_REDIRECT_SO,
 };
 
 static const struct opt_spec build_opts[] = {
@@ -101,6 +102,9 @@ static const struct opt_spec build_opts[] = {
 		"the target's libc, whose mmap() and dlopen() the uprobe "
 		"calls, read like a uprobe binary; the target refuses a load "
 		"where it differs" },
+	[BUILD_REDIRECT_SO] = { "--redirect-so", 0, 0, "<library.so>",
+		"ship the library the uprobe on the dynamic linker loads in "
+		"place of the one its DT_SONAME names" },
 };
 
 static const struct help_section build_sections[] = {
@@ -303,6 +307,9 @@ static int build_upatch_main(int argc, const char **args,
 		case BUILD_LIBC:
 			replace.libc_path = p.value;
 			break;
+		case BUILD_REDIRECT_SO:
+			replace.redirect_so = p.value;
+			break;
 		case OPT_ARG:
 			if (input) {
 				opt_usage(&p, "unexpected argument '%s'",
@@ -329,6 +336,10 @@ static int build_upatch_main(int argc, const char **args,
 	    (!replace.so_path || !replace.sym || !replace.libc_path ||
 	     unload_name)) {
 		opt_usage(&p, "--replace-so, --replace-sym and --libc go together, without --unload");
+		return EXIT_USAGE;
+	}
+	if (replace.redirect_so && (replace.so_path || unload_name)) {
+		opt_usage(&p, "--redirect-so goes without --replace-so and --unload");
 		return EXIT_USAGE;
 	}
 	if (java && (!unload_name || !payload_sha256_hex)) {
@@ -510,7 +521,8 @@ static int build_upatch_main(int argc, const char **args,
 
 	usrc->one_upatch = true;
 	ret = build_package_load(bpf_o, src_path, output, name, NULL, 0, usrc,
-				 replace.so_path ? &replace : NULL, pkey,
+				 replace.so_path || replace.redirect_so ?
+				 &replace : NULL, pkey,
 				 cert);
 
 	if (temp_bpf_o) {

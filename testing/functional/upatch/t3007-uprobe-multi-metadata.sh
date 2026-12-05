@@ -6,7 +6,8 @@
 # metadata, sleepable forms included, resolves a function, a function and
 # offset, a raw file offset or a standard libbpf glob to ELF file offsets
 # and records the target's GNU build ID, read from the file --uprobe-file
-# or --sysroot gives for the path where one does.
+# or --sysroot gives for the path where one does, or from the debug file
+# of a stripped binary; --redirect-so ships a library with its DT_SONAME.
 
 cd "$(dirname "$0")/../.."
 . ./test-lib.sh
@@ -303,6 +304,86 @@ test_expect_success 'a debug file given for the binary is refused' '
 	! build_with debug-as-binary "uprobe/$REMOTE:fooFunc" \
 		--uprobe-file "$REMOTE=$WORK/other.debug" &&
 	grep -q "is a separate debug file" "$WORK/debug-as-binary.log"
+'
+
+# A probe that reads the rodata --redirect-so sets, declared as
+# upatches/so-redirect declares it.
+write_redirect() {
+	cat > "$WORK/redirect.bpf.c" <<EOF
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+#include "vmlinux.h"
+#include <bpf/bpf_helpers.h>
+
+char _license[] SEC("license") = "Dual BSD/GPL";
+
+const volatile char redirect_path[128];
+const volatile char redirect_soname[64];
+
+SEC("uprobe.multi.s/$WORK/target:fooFunc")
+int redirect(struct pt_regs *ctx)
+{
+	return redirect_path[0] + redirect_soname[0];
+}
+EOF
+}
+
+# redirect_with <name> <option>...: build the redirect probe with options.
+redirect_with() {
+	name=$1
+	shift
+	write_redirect &&
+	( cd .. && "$B" "$WORK/redirect.bpf.c" \
+		-o "$WORK/$name.upatch" --vmlinux vendor/linux/vmlinux.h \
+		--name "$name" --key "$WORK/k.pem" \
+		--cert "$WORK/c.der" "$@" ) >"$WORK/$name.log" 2>&1
+}
+
+printf 'int t3007_value(void) { return 1; }\n' >"$WORK/lib.c"
+cc -O2 -fPIC -shared -Wl,-soname,libt3007.so.1 -o "$WORK/libt3007.so.1" \
+	"$WORK/lib.c" &&
+cc -O2 -fPIC -shared -o "$WORK/nosoname.so" "$WORK/lib.c" ||
+	test_skip_all "could not build a shared library"
+
+# The SLIB section of one library: the count, a reserved word, the length
+# of the name libt3007.so.1, then behind the library's length that name
+# and the ELF file.
+test_expect_success '--redirect-so ships the library under its file name' '
+	redirect_with redirect --redirect-so "$WORK/libt3007.so.1" &&
+	grep -aq "/run/shirudo-so/redirect/libt3007.so.1" "$WORK/redirect.upatch" &&
+	od -An -tx1 -v "$WORK/redirect.upatch" | tr -d " \n" |
+		grep -Eq "01000000000000000d000000[0-9a-f]{8}6c696274333030372e736f2e317f454c46"
+'
+
+test_expect_success '--redirect-so requires no build of a libc' '
+	! grep -aq UPBI "$WORK/redirect.upatch"
+'
+
+test_expect_success '--redirect-so refuses a file name a library may not have' '
+	cp "$WORK/libt3007.so.1" "$WORK/libt3007++.so.1" &&
+	! redirect_with badname --redirect-so "$WORK/libt3007++.so.1" &&
+	grep -q "is not 1 to 63 characters" "$WORK/badname.log" &&
+	test ! -e "$WORK/badname.upatch"
+'
+
+test_expect_success '--redirect-so refuses a path its program cannot hold' '
+	long=$(printf "%0100d" 0) &&
+	! redirect_with "$long" --redirect-so "$WORK/libt3007.so.1" &&
+	grep -q "does not fit the 128 bytes" "$WORK/$long.log" &&
+	test ! -e "$WORK/$long.upatch"
+'
+
+test_expect_success '--redirect-so refuses a library without DT_SONAME' '
+	! redirect_with nosoname --redirect-so "$WORK/nosoname.so" &&
+	grep -q "the library has none" "$WORK/nosoname.log" &&
+	test ! -e "$WORK/nosoname.upatch"
+'
+
+test_expect_success '--redirect-so with --replace-so is a usage error' '
+	redirect_with both-so --redirect-so "$WORK/libt3007.so.1" \
+		--replace-so "$WORK/libt3007.so.1" --replace-sym t3007_value \
+		--libc "$WORK/libt3007.so.1"
+	test $? -eq 2 &&
+	grep -q "goes without --replace-so" "$WORK/both-so.log"
 '
 
 test_expect_success 'a path missing from the sysroot is refused' '

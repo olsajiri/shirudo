@@ -2421,7 +2421,10 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		       label_len - sizeof(*label_blob));
 	}
 	if (replace) {
-		err = replace_prepare(obj, upatch_name, replace, uprobe_src, &shipped);
+		if (replace->redirect_so)
+			err = redirect_prepare(obj, upatch_name, replace->redirect_so, &shipped);
+		else
+			err = replace_prepare(obj, upatch_name, replace, uprobe_src, &shipped);
 		if (err)
 			goto out;
 	}

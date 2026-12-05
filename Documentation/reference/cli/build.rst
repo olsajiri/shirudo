@@ -28,7 +28,7 @@ Usage
                  [--sysroot <dir>] [--uprobe-file <path>=<file>]...
                  [--emit-artifacts]
                  [--replace-so <library.so> --replace-sym <function>
-                  --libc <libc.so.6>]
+                  --libc <libc.so.6> | --redirect-so <library.so>]
    shirudo build --unload <name> [-o <output> | --output <output>]
                  [--payload-sha256 <digest> [--java]]
                  [--keys-dir <dir> | --keys-dir=<dir>]
@@ -272,6 +272,19 @@ Options
        addresses of ``mmap()`` and ``dlopen()`` in it to rodata and
        records its build ID in the ``UPBI`` block of the attach
        metadata, which the target checks on load.
+   * - ``--redirect-so``
+     - ``<library.so>``
+     - none
+     - Ship the library in the ``SLIB`` section, for a uprobe on the
+       dynamic linker that makes a process load it wherever it asks for
+       the library's ``DT_SONAME``. The builder refuses a library
+       without one, and writes the ``DT_SONAME`` to the
+       ``redirect_soname`` rodata variable and the path the target
+       installs the library at to ``redirect_path``. The library is
+       signed and installed under its file name, as with
+       ``--replace-so``, whatever its ``DT_SONAME``. The upatch
+       requires no build of libc. Not with ``--replace-so`` or
+       ``--unload``.
    * - ``--unload``
      - ``<name>``
      - none
@@ -317,8 +330,11 @@ Exit status
        hexadecimal characters, a ``--uprobe-file`` that is not
        ``<path>=<file>`` with an absolute ``<path>``, or names a
        ``<path>`` twice or a 65th one, or ``--sysroot`` or
-       ``--uprobe-file`` with ``--unload`` or a ``.jar`` input. Also a usage error of ``image sign-root`` or ``upatch
-       rewrite-rodata``.
+       ``--uprobe-file`` with ``--unload`` or a ``.jar`` input,
+       ``--replace-so``, ``--replace-sym`` and ``--libc`` not given
+       together or with ``--unload``, or ``--redirect-so`` with
+       ``--replace-so`` or ``--unload``. Also a usage error of ``image
+       sign-root`` or ``upatch rewrite-rodata``.
    * - 127
      - ``shirudo`` cannot execute the helper.
 
