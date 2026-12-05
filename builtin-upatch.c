@@ -1309,6 +1309,65 @@ static const char *link_kind_name(const struct prog_spec *spec, int link_fd)
 	return kind ? kind : attach_kind_name(spec->kind);
 }
 
+/*
+ * The regular file at path, open for reading. It is opened by O_PATH
+ * first, so that a FIFO or a device root puts at path is never opened
+ * for reading, and st is what that first open saw. The fd, -ESTALE for
+ * another kind of file or one swapped between the two opens, or -errno.
+ */
+static int open_binary(const char *path, struct stat *st, struct stat *opened_stat)
+{
+	char proc_path[64];
+	int path_fd, fd, ret;
+
+	path_fd = open(path, O_PATH | O_CLOEXEC);
+	if (path_fd < 0)
+		return -errno;
+	if (fstat(path_fd, st) != 0) {
+		ret = -errno;
+		close(path_fd);
+		return ret;
+	}
+	if (!S_ISREG(st->st_mode)) {
+		close(path_fd);
+		return -ESTALE;
+	}
+	if (strsprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", path_fd) < 0) {
+		close(path_fd);
+		return -E2BIG;
+	}
+	fd = open(proc_path, O_RDONLY | O_CLOEXEC);
+	ret = fd < 0 ? -errno : 0;
+	close(path_fd);
+	if (ret)
+		return ret;
+	if (fstat(fd, opened_stat) != 0) {
+		ret = -errno;
+		close(fd);
+		return ret;
+	}
+	if (opened_stat->st_dev != st->st_dev || opened_stat->st_ino != st->st_ino) {
+		close(fd);
+		return -ESTALE;
+	}
+	return fd;
+}
+
+/* Whether the ELF file at fd has the GNU build ID given: 0, -ESTALE or -errno. */
+static int binary_build_check(int fd, const __u8 *build_id, __u32 build_id_len)
+{
+	__u8 have[UPATCH_BUILD_ID_MAX];
+	__u32 have_len = 0;
+	int ret;
+
+	ret = elf_build_id_fd(fd, have, &have_len);
+	if (ret)
+		return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
+	if (have_len != build_id_len || memcmp(have, build_id, have_len) != 0)
+		return -ESTALE;
+	return 0;
+}
+
 static int prepare_uprobe_targets(struct prog_spec *specs,
 				  __u32 nr_progs)
 {
@@ -1316,63 +1375,24 @@ static int prepare_uprobe_targets(struct prog_spec *specs,
 
 	for (i = 0; i < nr_progs; i++) {
 		struct prog_spec *spec = &specs[i];
-		__u8 build_id[UPATCH_BUILD_ID_MAX];
-		__u32 build_id_len = 0;
-		char proc_path[64];
 		struct stat opened_stat;
-		int path_fd, fd, ret;
+		int fd, ret;
 
 		if (!kind_has_uprobe_target(spec->kind))
 			continue;
-		path_fd = open(spec->uprobe_path, O_PATH | O_CLOEXEC);
-		if (path_fd < 0)
-			return -errno;
-		if (fstat(path_fd, &spec->target_stat) != 0) {
-			ret = -errno;
-			close(path_fd);
-			return ret;
-		}
-		if (!S_ISREG(spec->target_stat.st_mode)) {
-			close(path_fd);
-			return -ESTALE;
-		}
-		if (strsprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d",
-			       path_fd) < 0) {
-			close(path_fd);
-			return -E2BIG;
-		}
-		fd = open(proc_path, O_RDONLY | O_CLOEXEC);
-		if (fd < 0) {
-			ret = -errno;
-			close(path_fd);
-			return ret;
-		}
-		close(path_fd);
-		if (fstat(fd, &opened_stat) != 0) {
-			ret = -errno;
-			close(fd);
-			return ret;
-		}
-		if (opened_stat.st_dev != spec->target_stat.st_dev ||
-		    opened_stat.st_ino != spec->target_stat.st_ino) {
-			close(fd);
-			return -ESTALE;
-		}
+		fd = open_binary(spec->uprobe_path, &spec->target_stat, &opened_stat);
+		if (fd < 0)
+			return fd;
 		for (__u32 j = 0; j < spec->nr_uprobe_offsets; j++) {
 			if (spec->uprobe_offsets[j] >= (__u64)opened_stat.st_size) {
 				close(fd);
 				return -ERANGE;
 			}
 		}
-		ret = elf_build_id_fd(fd, build_id, &build_id_len);
+		ret = binary_build_check(fd, spec->build_id, spec->build_id_len);
 		if (ret) {
 			close(fd);
-			return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
-		}
-		if (build_id_len != spec->build_id_len ||
-		    memcmp(build_id, spec->build_id, build_id_len) != 0) {
-			close(fd);
-			return -ESTALE;
+			return ret;
 		}
 		spec->target_fd = fd;
 	}
