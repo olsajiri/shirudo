@@ -43,6 +43,7 @@
 #include "sign.h"
 #include "upatch.h"
 #include "upatch_rodata.h"
+#include "uprobe-debug.h"
 #include "uprobe-source.h"
 
 /*
@@ -853,6 +854,46 @@ static int split_probe_target(const char *src, char *target,
  * uretprobe section into prog's target and offset and one file offset
  * in elf, read from the file uprobe_src gives for <path>.
  */
+/*
+ * A debug file given for the binary would resolve: its symbols are the
+ * binary's, but its section offsets need not be.
+ */
+static int refuse_debug_file(const struct uprobe_read *rd)
+{
+	int ret = uprobe_file_is_debug(rd->path);
+
+	if (ret <= 0)
+		return ret;
+	pr_err("%s is a separate debug file; give the binary, whose debug file the builder finds by its build ID",
+	       rd->shown);
+	return -EINVAL;
+}
+
+/*
+ * After err from the binary rd gives, the functions pattern names from
+ * the binary's debug file, where the binary has none of them; err itself
+ * where there is no debug file either.
+ */
+static int resolve_in_debug_file(struct uprobe_source *src,
+				 const struct uprobe_read *rd,
+				 const char *pattern, bool glob, __u64 offset,
+				 struct elf_target *elf, int err)
+{
+	int ret;
+
+	if (err != -ENOENT || !pattern)
+		return err;
+	ret = uprobe_debug_resolve(src, rd->path, pattern, glob, offset, elf);
+	if (ret == -ENOENT)
+		return err;
+	if (ret == -ESTALE)
+		pr_err("the debug file for %s is of another build", rd->shown);
+	else if (ret == -EINVAL && !glob)
+		pr_err("the debug file for %s has more than one function %s",
+		       rd->shown, pattern);
+	return ret;
+}
+
 static int resolve_single_uprobe(const char *sec, __u32 kind, const char *src,
 				 struct uprobe_source *uprobe_src,
 				 struct upatch_prog_entry *prog, char **path,
@@ -888,7 +929,14 @@ static int resolve_single_uprobe(const char *sec, __u32 kind, const char *src,
 		       rd.shown[0] ? rd.shown : *path, *path, strerror(-err));
 		return err;
 	}
+	err = refuse_debug_file(&rd);
+	if (err) {
+		uprobe_read_close(&rd);
+		return err;
+	}
 	err = elf_target_resolve_func(rd.path, func, offset, elf);
+	err = resolve_in_debug_file(uprobe_src, &rd, func, false, offset, elf,
+				    err);
 	if (err == -ENOENT)
 		pr_err("uprobe function '%s' not found in %s (or the ELF has no GNU build ID)",
 		       prog->target, rd.shown);
@@ -1790,8 +1838,16 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 				       ut->path, strerror(-err));
 				goto err_free;
 			}
-			err = elf_target_resolve(rd.path,
-						 md->progs[i].target, &ut->elf);
+			err = refuse_debug_file(&rd);
+			if (err) {
+				uprobe_read_close(&rd);
+				goto err_free;
+			}
+			err = elf_target_resolve(rd.path, md->progs[i].target,
+						 &ut->elf);
+			err = resolve_in_debug_file(uprobe_src, &rd,
+						    md->progs[i].target, true,
+						    0, &ut->elf, err);
 			if (err) {
 				if (err == -ENOENT)
 					pr_err("uprobe multi pattern '%s' matched no functions in %s (or the ELF has no GNU build ID)",

@@ -116,6 +116,18 @@ for a library the build host does not run needs one of the two options
 and a copy of that library. The helper refuses a ``--uprobe-file`` that
 no section of the upatch reads, before it writes the artifact.
 
+A stripped binary, as a distribution ships the dynamic linker, has no
+symbols for its internal functions. When the binary has no function a
+section names, the helper reads the binary's separate debug file,
+``/usr/lib/debug/.build-id/<xx>/<rest>.debug`` for its build ID as a
+distribution's debug package installs it, the same way as the binary:
+from a ``--uprobe-file`` for that path, the ``--sysroot`` or the host.
+It prints ``uprobe target: symbols from <file>``, takes the addresses
+from the debug file and turns them into offsets with the binary's
+program headers, since a debug file keeps the binary's addresses but
+not its file offsets. It refuses a debug file of another build ID, and
+a debug file given as the binary itself.
+
 Building a Java upatch
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -294,7 +306,8 @@ Exit status
        missing, compilation failed, a ``.jar`` input is no zip archive,
        the ``--sysroot`` is no directory, a ``--uprobe-file`` names no
        regular file or a path no uprobe section probes, the binary of a
-       uprobe cannot be read, or packaging and signing failed.
+       uprobe cannot be read or is a debug file, its debug file is of
+       another build, or packaging and signing failed.
    * - 2
      - A usage error: an unknown option or one given twice, a value
        missing or empty, a second input, an input that is not

@@ -360,6 +360,7 @@ BUILD_SRCS := \
     tools/shirudo-build/compile.c \
     tools/shirudo-build/package.c \
     tools/shirudo-build/uprobe-source.c \
+    tools/shirudo-build/uprobe-debug.c \
     tools/shirudo-build/jar.c \
     tools/shirudo-build/replace.c \
     tools/shirudo-build/vmlinux.c \

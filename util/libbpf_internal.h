@@ -8,6 +8,7 @@
 #ifndef SHIRUDO_LIBBPF_INTERNAL_H
 #define SHIRUDO_LIBBPF_INTERNAL_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 /* Shirudo's local version of libbpf's libbpf_internal.h. */
@@ -17,5 +18,6 @@ int elf_resolve_pattern_offsets(const char *binary_path,
 				size_t *pcnt);
 long elf_find_func_offset_from_file(const char *binary_path,
 				    const char *name);
+bool glob_match(const char *str, const char *pat);
 
 #endif /* SHIRUDO_LIBBPF_INTERNAL_H */

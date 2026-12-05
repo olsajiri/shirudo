@@ -249,7 +249,9 @@ signed config image.
        build ID, and the uprobe forms the builder refuses; ``build`` and
        ``bpm build`` read the binary from ``--uprobe-file`` or inside
        ``--sysroot``, an absolute link resolved there, and refuse a
-       ``--uprobe-file`` no section reads
+       ``--uprobe-file`` no section reads; the functions of a stripped
+       binary come from its debug file, and a debug file given as the
+       binary is refused
    * - ``t3008-override-metadata``
      - kprobe override and ``fmod_ret`` attach metadata
    * - ``t3009-netfilter-metadata``

@@ -263,6 +263,48 @@ test_expect_success '--uprobe-file takes precedence over --sysroot' '
 	signs_other both
 '
 
+# The other build stripped, and its debug file where a distribution's
+# debug package installs it, as for ld.so.
+DEBUG=/usr/lib/debug/.build-id/5c/1d00aa5c1d00aa5c1d00aa5c1d00aa.debug
+objcopy --only-keep-debug "$WORK/other" "$WORK/other.debug" &&
+objcopy --strip-all "$WORK/other" "$WORK/other.stripped" ||
+	test_skip_all "objcopy cannot split the debug file"
+mkdir -p "$WORK/droot/opt/shirudo-t3007" "$WORK/droot${DEBUG%/*}"
+cp "$WORK/other.stripped" "$WORK/droot$REMOTE"
+cp "$WORK/other.debug" "$WORK/droot$DEBUG"
+
+test_expect_success 'a stripped binary without its debug file has no function' '
+	! build_with stripped "uprobe/$REMOTE:fooFunc" \
+		--uprobe-file "$REMOTE=$WORK/other.stripped" &&
+	grep -q "not found in $WORK/other.stripped" "$WORK/stripped.log"
+'
+
+test_expect_success 'the debug file of a stripped binary gives its offsets' '
+	build_with debug "uprobe/$REMOTE:fooFunc" \
+		--uprobe-file "$REMOTE=$WORK/other.stripped" \
+		--uprobe-file "$DEBUG=$WORK/other.debug" &&
+	"$CHECK" "$WORK/debug.upatch" uprobe "$REMOTE" fooFunc 0 \
+		>"$WORK/debug.off" &&
+	"$CHECK" "$WORK/mapped.upatch" uprobe "$REMOTE" fooFunc 0 \
+		>"$WORK/mapped.off" &&
+	cmp -s "$WORK/debug.off" "$WORK/mapped.off" &&
+	signs_other debug &&
+	grep -q "symbols from $WORK/other.debug" "$WORK/debug.log"
+'
+
+test_expect_success '--sysroot serves the debug file of a uprobe.multi glob' '
+	build_with debug-multi "uprobe.multi/$REMOTE:*Func" \
+		--sysroot "$WORK/droot" &&
+	"$CHECK" "$WORK/debug-multi.upatch" uprobe-multi "$REMOTE" "*Func" 2 &&
+	signs_other debug-multi
+'
+
+test_expect_success 'a debug file given for the binary is refused' '
+	! build_with debug-as-binary "uprobe/$REMOTE:fooFunc" \
+		--uprobe-file "$REMOTE=$WORK/other.debug" &&
+	grep -q "is a separate debug file" "$WORK/debug-as-binary.log"
+'
+
 test_expect_success 'a path missing from the sysroot is refused' '
 	! build_with sysroot-missing "uprobe/$WORK/target:fooFunc" \
 		--sysroot "$WORK/root" &&
