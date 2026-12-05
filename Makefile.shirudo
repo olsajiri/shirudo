@@ -1431,7 +1431,7 @@ build/unit/metric_path: upatches/metrics-bridge/metric_path.h
 $(FUZZ_OUT)/fuzz-kernel: testing/fuzz/fuzz-kernel.c $(FUZZ_BASE) \
                           util/kernel_build_id.c
 $(FUZZ_OUT)/fuzz-elf: testing/fuzz/fuzz-elf.c $(FUZZ_BASE) \
-                       util/elf_target.c $(LIBBPF_A)
+                       util/elf_target.c util/io.c $(FUZZ_SEAL) $(LIBBPF_A)
 $(FUZZ_OUT)/fuzz-elf: FUZZ_CFLAGS += $(LIBELF_CFLAGS)
 $(FUZZ_OUT)/fuzz-elf: FUZZ_LIBS += $(LIBBPF_A) $(LIBELF_LIBS)
 $(FUZZ_OUT)/fuzz-serializer: testing/fuzz/fuzz-serializer.c $(FUZZ_BASE) \

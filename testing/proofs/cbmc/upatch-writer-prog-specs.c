@@ -449,7 +449,7 @@ int uprobe_source_open(struct uprobe_source *src, const char *target,
 }
 
 int elf_target_resolve(const char *path, const char *pattern,
-		       struct elf_target *out)
+		       const struct elf_target_opts *opts, struct elf_target *out)
 {
 	if (!path || path[0] != '/' || !pattern || !pattern[0] || !out)
 		return -EINVAL;
@@ -457,7 +457,7 @@ int elf_target_resolve(const char *path, const char *pattern,
 }
 
 int elf_target_resolve_func(const char *path, const char *func, __u64 offset,
-			    struct elf_target *out)
+			    const struct elf_target_opts *opts, struct elf_target *out)
 {
 	if (!path || path[0] != '/' || (func && !func[0]) || !out)
 		return -EINVAL;

@@ -755,7 +755,7 @@ static int resolve_single_uprobe(const char *sec, __u32 kind, const char *src,
 		       build_cmd, rd.shown[0] ? rd.shown : *path, *path, strerror(-err));
 		return err;
 	}
-	err = elf_target_resolve_func(rd.path, func, offset, elf);
+	err = elf_target_resolve_func(rd.path, func, offset, NULL, elf);
 	if (err == -ENOENT)
 		pr_err("%s: uprobe function '%s' not found in %s (or the ELF has no GNU build ID)",
 		       build_cmd, prog->target, rd.shown);
@@ -1672,8 +1672,8 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 				       ut->path, strerror(-err));
 				goto err_free;
 			}
-			err = elf_target_resolve(rd.path,
-						 md->progs[i].target, &ut->elf);
+			err = elf_target_resolve(rd.path, md->progs[i].target, NULL,
+						 &ut->elf);
 			if (err) {
 				if (err == -ENOENT)
 					pr_err("%s: uprobe multi pattern '%s' matched no functions in %s (or the ELF has no GNU build ID)",

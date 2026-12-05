@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <gelf.h>
 #include <libelf.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -22,10 +23,15 @@
 
 #include <shirudo/misc.h>
 #include <shirudo/overflow.h>
+#include <shirudo/string.h>
 
 #include "elf_target.h"
+#include "hex.h"
+#include "io.h"
 #include "libbpf_internal.h"
 #include "malloc.h"
+
+#define DEBUG_BUILD_ID_DIR	"/usr/lib/debug/.build-id"
 
 static int u64_cmp(const void *a, const void *b)
 {
@@ -288,6 +294,187 @@ static int open_binary(const char *path, struct elf_fd *bin, struct elf_target *
 	return ret;
 }
 
+struct func_addrs {
+	const char	*pattern;
+	bool		glob;
+	__u64		*addrs;		/* NULL to count only */
+	__u32		nr;
+};
+
+static int take_func_addr(const GElf_Sym *sym, const char *name, void *ctx)
+{
+	struct func_addrs *funcs = ctx;
+
+	if (GELF_ST_TYPE(sym->st_info) != STT_FUNC)
+		return 0;
+	if (funcs->glob ? !glob_match(name, funcs->pattern) : strcmp(name, funcs->pattern) != 0)
+		return 0;
+	if (funcs->nr == UPATCH_UPROBE_OFFSETS_MAX)
+		return -E2BIG;
+	if (funcs->addrs)
+		funcs->addrs[funcs->nr] = sym->st_value;
+	funcs->nr++;
+	return 0;
+}
+
+static int same_build_id(Elf *elf, const struct elf_target *bin)
+{
+	__u8 id[UPATCH_BUILD_ID_MAX];
+	__u32 len = 0;
+	int ret;
+
+	ret = elf_build_id(elf, id, &len);
+	if (ret)
+		return ret;
+	return len == bin->build_id_len && !memcmp(id, bin->build_id, len) ? 0 : -ESTALE;
+}
+
+/* The addresses the debug file at syms has for pattern, into out->offsets. */
+static int syms_addrs(const char *syms, const char *pattern, bool glob, struct elf_target *out)
+{
+	struct func_addrs funcs = { .pattern = pattern, .glob = glob };
+	struct elf_fd dbg;
+	int ret;
+
+	ret = open_elf(syms, &dbg);
+	if (ret)
+		return ret;
+	ret = same_build_id(dbg.elf, out);
+	if (!ret)
+		ret = elf_each_sym(dbg.elf, SHT_SYMTAB, take_func_addr, &funcs);
+	if (!ret)
+		ret = funcs.nr ? alloc_offsets(out, funcs.nr) : -ENOENT;
+	if (!ret) {
+		funcs.addrs = out->offsets;
+		funcs.nr = 0;
+		ret = elf_each_sym(dbg.elf, SHT_SYMTAB, take_func_addr, &funcs);
+	}
+	elf_close(&dbg);
+	if (!ret)
+		out->nr_offsets = sort_unique(out->offsets, funcs.nr);
+	return ret;
+}
+
+/* The file offset of the code at vaddr, in an executable PT_LOAD. */
+static int code_offset(Elf *elf, __u64 vaddr, __u64 *off)
+{
+	size_t i, phnum;
+
+	if (elf_getphdrnum(elf, &phnum))
+		return -EINVAL;
+	for (i = 0; i < phnum; i++) {
+		GElf_Phdr ph;
+
+		if (!gelf_getphdr(elf, (int)i, &ph))
+			return -EINVAL;
+		if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) ||
+		    vaddr < ph.p_vaddr || vaddr - ph.p_vaddr >= ph.p_filesz)
+			continue;
+		*off = vaddr - ph.p_vaddr + ph.p_offset;
+		return 0;
+	}
+	return -ERANGE;
+}
+
+/*
+ * The offsets in bin of the functions the debug file at syms has for
+ * pattern, a single one when it is no glob.
+ */
+static int syms_offsets(const struct elf_fd *bin, const char *syms, const char *pattern,
+			bool glob, struct elf_target *out)
+{
+	__u32 i;
+	int ret;
+
+	ret = syms_addrs(syms, pattern, glob, out);
+	if (ret)
+		return ret;
+	if (!glob && out->nr_offsets != 1)
+		return -ENOTUNIQ;
+	for (i = 0; i < out->nr_offsets; i++) {
+		ret = code_offset(bin->elf, out->offsets[i], &out->offsets[i]);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/* Where a distribution's debug package installs the debug file of bin. */
+static int debug_file_target(const struct elf_target *bin, char target[PATH_MAX])
+{
+	char hex[2 * UPATCH_BUILD_ID_MAX + 1];
+
+	if (bin->build_id_len < 2 || bin->build_id_len > UPATCH_BUILD_ID_MAX)
+		return -ENOENT;
+	hex_encode(bin->build_id, bin->build_id_len, hex);
+	if (strsprintf(target, PATH_MAX, "%s/%.2s/%s.debug", DEBUG_BUILD_ID_DIR, hex, hex + 2) < 0)
+		return -ENAMETOOLONG;
+	return 0;
+}
+
+/*
+ * The path libelf reads target by and the name messages give it, xstrdup'd:
+ * inside the sysroot of opts, held open on *fd, else on the host, *fd -1.
+ */
+static int open_debug_file(const struct elf_target_opts *opts, const char *target,
+			   char path[PATH_MAX], char **shown, int *fd)
+{
+	char name[PATH_MAX];
+	struct stat st;
+
+	*fd = -1;
+	if (opts->sysroot_fd < 0) {
+		/* libbpf warns about a file it cannot open, and most binaries have none. */
+		if (access(target, R_OK))
+			return -errno;
+		if (strscpy(path, target, PATH_MAX) < 0)
+			return -ENAMETOOLONG;
+		*shown = xstrdup(target);
+		return *shown ? 0 : -ENOMEM;
+	}
+	if (strsprintf(name, sizeof(name), "%s%s", opts->sysroot, target) < 0)
+		return -ENAMETOOLONG;
+	*fd = open_in_root(opts->sysroot_fd, target, O_RDONLY);
+	if (*fd < 0)
+		return *fd;
+	if (fstat(*fd, &st) || !S_ISREG(st.st_mode)) {
+		close(*fd);
+		return -EINVAL;
+	}
+	*shown = xstrdup(name);
+	if (*shown && strsprintf(path, PATH_MAX, "/proc/self/fd/%d", *fd) >= 0)
+		return 0;
+	xstrfree(*shown);
+	close(*fd);
+	return -ENOMEM;
+}
+
+/*
+ * The offsets in bin of the functions its separate debug file has for
+ * pattern, and that file's name in out. -ENOENT without a debug file, or
+ * without opts, which say where to read one.
+ */
+static int debug_offsets(const struct elf_fd *bin, const struct elf_target_opts *opts,
+			 const char *pattern, bool glob, struct elf_target *out)
+{
+	char target[PATH_MAX], path[PATH_MAX];
+	char *shown;
+	int fd, ret;
+
+	if (!opts)
+		return -ENOENT;
+	ret = debug_file_target(out, target);
+	if (!ret)
+		ret = open_debug_file(opts, target, path, &shown, &fd);
+	if (ret)
+		return ret;
+	out->debug_file = shown;
+	ret = syms_offsets(bin, path, pattern, glob, out);
+	if (fd >= 0)
+		close(fd);
+	return ret;
+}
+
 /*
  * libbpf matches the symbols of uprobe.multi and turns each address into
  * a file offset.
@@ -311,7 +498,7 @@ static int pattern_offsets(const char *path, const char *pattern, struct elf_tar
 }
 
 int elf_target_resolve(const char *path, const char *pattern,
-		       struct elf_target *out)
+		       const struct elf_target_opts *opts, struct elf_target *out)
 {
 	struct elf_fd bin;
 	int ret;
@@ -322,6 +509,8 @@ int elf_target_resolve(const char *path, const char *pattern,
 	if (ret)
 		return ret;
 	ret = pattern_offsets(path, pattern, out);
+	if (ret == -ENOENT)
+		ret = debug_offsets(&bin, opts, pattern, true, out);
 	elf_close(&bin);
 	if (ret) {
 		elf_target_free(out);
@@ -331,18 +520,26 @@ int elf_target_resolve(const char *path, const char *pattern,
 	return 0;
 }
 
-static int func_offset(const struct elf_fd *bin, const char *path, const char *func, __u64 *off)
+static int func_offset(const struct elf_fd *bin, const char *path, const char *func,
+		       const struct elf_target_opts *opts, struct elf_target *out, __u64 *off)
 {
-	long ret = elf_find_func_offset(bin->elf, path, func);
+	long found = elf_find_func_offset(bin->elf, path, func);
+	int ret;
 
-	if (ret < 0)
-		return (int)ret;
-	*off = (__u64)ret;
-	return 0;
+	if (found >= 0) {
+		*off = (__u64)found;
+		return 0;
+	}
+	if (found != -ENOENT)
+		return (int)found;
+	ret = debug_offsets(bin, opts, func, false, out);
+	if (!ret)
+		*off = out->offsets[0];
+	return ret;
 }
 
 int elf_target_resolve_func(const char *path, const char *func, __u64 offset,
-			    struct elf_target *out)
+			    const struct elf_target_opts *opts, struct elf_target *out)
 {
 	struct elf_fd bin;
 	struct stat st;
@@ -357,11 +554,11 @@ int elf_target_resolve_func(const char *path, const char *func, __u64 offset,
 	if (fstat(bin.fd, &st))
 		ret = -errno;
 	else if (func)
-		ret = func_offset(&bin, path, func, &base);
+		ret = func_offset(&bin, path, func, opts, out, &base);
 	elf_close(&bin);
 	if (!ret && (check_add_overflow(base, offset, &base) || base >= (__u64)st.st_size))
 		ret = -ERANGE;
-	if (!ret)
+	if (!ret && !out->offsets)
 		ret = alloc_offsets(out, 1);
 	if (ret) {
 		elf_target_free(out);
@@ -378,5 +575,6 @@ void elf_target_free(struct elf_target *target)
 		return;
 	xfree(target->offsets,
 	      (size_t)target->offsets_cap * sizeof(*target->offsets));
+	xstrfree(target->debug_file);
 	memset(target, 0, sizeof(*target));
 }
