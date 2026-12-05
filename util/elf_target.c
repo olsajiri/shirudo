@@ -279,6 +279,25 @@ static int alloc_offsets(struct elf_target *out, size_t nr)
 	return 0;
 }
 
+/*
+ * A separate debug file has the binary's symbols and build ID, so libbpf
+ * would resolve in it, with section offsets that are not the binary's.
+ */
+static int refuse_debug_file(Elf *elf)
+{
+	Elf_Scn *scn = NULL;
+
+	while ((scn = elf_nextscn(elf, scn))) {
+		GElf_Shdr sh;
+
+		if (!gelf_getshdr(scn, &sh))
+			return -EINVAL;
+		if (sh.sh_type == SHT_NOBITS && (sh.sh_flags & SHF_EXECINSTR))
+			return -ENOEXEC;
+	}
+	return 0;
+}
+
 /* The binary at path, open, and its build ID in out. */
 static int open_binary(const char *path, struct elf_fd *bin, struct elf_target *out)
 {
@@ -289,6 +308,8 @@ static int open_binary(const char *path, struct elf_fd *bin, struct elf_target *
 	if (ret)
 		return ret;
 	ret = elf_build_id(bin->elf, out->build_id, &out->build_id_len);
+	if (!ret)
+		ret = refuse_debug_file(bin->elf);
 	if (ret)
 		elf_close(bin);
 	return ret;

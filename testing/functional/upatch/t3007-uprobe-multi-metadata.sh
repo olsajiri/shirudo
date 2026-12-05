@@ -263,6 +263,17 @@ test_expect_success '--uprobe-file takes precedence over --sysroot' '
 	signs_other both
 '
 
+# The separate debug file of the other build, which has its symbols and
+# build ID but not its code.
+objcopy --only-keep-debug "$WORK/other" "$WORK/other.debug" ||
+	test_skip_all "objcopy cannot split the debug file"
+
+test_expect_success 'a debug file given for the binary is refused' '
+	! build_with debug-as-binary "uprobe/$REMOTE:fooFunc" \
+		--uprobe-file "$REMOTE=$WORK/other.debug" &&
+	grep -q "is a separate debug file" "$WORK/debug-as-binary.log"
+'
+
 test_expect_success 'a path missing from the sysroot is refused' '
 	! build_with sysroot-missing "uprobe/$WORK/target:fooFunc" \
 		--sysroot "$WORK/root" &&

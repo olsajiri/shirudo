@@ -36,7 +36,8 @@ struct elf_target_opts {
  * file, mapped to offsets through the binary's executable PT_LOAD segments.
  *
  * Return: 0, -ENOENT when no function matches or the binary has no build
- * ID, -ESTALE when the debug file is of another build, or -errno.
+ * ID, -ENOEXEC when @path is a debug file, -ESTALE when the debug file is
+ * of another build, or -errno.
  */
 int elf_target_resolve(const char *path, const char *pattern,
 		       const struct elf_target_opts *opts, struct elf_target *out);

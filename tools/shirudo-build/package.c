@@ -763,6 +763,8 @@ static int resolve_single_uprobe(const char *sec, __u32 kind, const char *src,
 	else if (err == -ERANGE)
 		pr_err("%s: uprobe offset in section '%s' lies outside %s",
 		       build_cmd, sec, rd.shown);
+	else if (err == -ENOEXEC)
+		pr_err("%s: %s is a separate debug file; give the binary", build_cmd, rd.shown);
 	else if (err)
 		pr_err("%s: cannot resolve uprobe target %s:%s: %s",
 		       build_cmd, rd.shown, prog->target,
@@ -1679,6 +1681,9 @@ static int build_prog_metadata(struct bpf_object *obj, __u32 nr_maps,
 				if (err == -ENOENT)
 					pr_err("%s: uprobe multi pattern '%s' matched no functions in %s (or the ELF has no GNU build ID)",
 					       build_cmd, md->progs[i].target, rd.shown);
+				else if (err == -ENOEXEC)
+					pr_err("%s: %s is a separate debug file; give the binary",
+					       build_cmd, rd.shown);
 				else
 					pr_err("%s: cannot resolve uprobe multi target %s:%s: %s",
 					       build_cmd, rd.shown, md->progs[i].target,
