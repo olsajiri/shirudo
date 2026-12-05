@@ -199,9 +199,17 @@ for a library the build host does not run needs one of the two options
 and a copy of that library. The helper refuses a ``--uprobe-file`` that
 no section of the upatch reads, before it writes the artifact.
 
-The helper refuses a separate debug file given as the binary: such a
-file has the binary's symbols and build ID, but keeps the binary's
-addresses and not its file offsets.
+A stripped binary, as a distribution ships the dynamic linker, has no
+symbols for its internal functions. When the binary has no function a
+section names, the helper reads the binary's separate debug file,
+``/usr/lib/debug/.build-id/<xx>/<rest>.debug`` for its build ID as a
+distribution's debug package installs it, inside the ``--sysroot`` or
+on the host; a ``--uprobe-file`` does not give it. It prints ``uprobe target: symbols from <file>``, takes the addresses
+from the debug file and turns them into offsets with the binary's
+program headers, since a debug file keeps the binary's addresses but
+not its file offsets. It refuses a debug file of another build ID, a
+debug file with more than one function of the name a section gives, and
+a debug file given as the binary itself.
 
 Building a Java upatch
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -426,11 +434,13 @@ Exit status
        missing, compilation failed, a ``.jar`` input is no zip archive,
        the ``--sysroot`` is no directory, a ``--uprobe-file`` names no
        regular file or a path no uprobe section probes, the binary of a
-       uprobe cannot be read or is a debug file, the ``--bpf`` input
-       does not produce a relocatable BPF ELF object, a config upatch's
-       object has a program, no ``.rodata`` or a base or map it cannot
-       name, or packaging or signing failed. Rust input also fails if
-       rustc or llc is missing or fails.
+       uprobe cannot be read or is a debug file, its debug file is of
+       another build or has more than one function of the name a
+       section gives, the ``--bpf`` input does not produce a
+       relocatable BPF ELF object, a config upatch's object has a
+       program, no ``.rodata`` or a base or map it cannot name, or
+       packaging or signing failed. Rust input also fails if rustc or
+       llc is missing or fails.
    * - 2
      - A usage error: an unknown option or one given twice, a value
        missing or empty, a second input, an input that is not
