@@ -6,7 +6,8 @@
 # metadata, sleepable forms included, resolves a function, a function and
 # offset, a raw file offset or a standard libbpf glob to ELF file offsets
 # and records the target's GNU build ID, read from the file --uprobe-file
-# or --sysroot gives for the path where one does.
+# or --sysroot gives for the path where one does, or from the debug file
+# of a stripped binary; --replace-lib ships a library with its DT_SONAME.
 
 cd "$(dirname "$0")/../.."
 . ./test-lib.sh
@@ -309,6 +310,208 @@ test_expect_success 'a debug file given for the binary is refused' '
 	! build_with debug-as-binary "uprobe/$REMOTE:fooFunc" \
 		--uprobe-file "$REMOTE=$WORK/other.debug" &&
 	grep -q "is a separate debug file" "$WORK/debug-as-binary.log"
+'
+
+# A probe that reads the rodata --replace-lib sets, declared as
+# upatches/lib-replace declares it.
+write_replace_lib() {
+	cat > "$WORK/replace-lib.bpf.c" <<EOF
+// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause
+#include "vmlinux.h"
+#include <bpf/bpf_helpers.h>
+
+char _license[] SEC("license") = "Dual BSD/GPL";
+
+const volatile char replace_lib_path[128];
+const volatile char replace_lib_soname[64];
+
+SEC("uprobe.multi.s/$WORK/target:fooFunc")
+int replace_lib(struct pt_regs *ctx)
+{
+	return replace_lib_path[0] + replace_lib_soname[0];
+}
+EOF
+}
+
+# replace_lib_with <name> <option>...: build the probe with options.
+replace_lib_with() {
+	name=$1
+	shift
+	write_replace_lib &&
+	( cd .. && "$B" "$WORK/replace-lib.bpf.c" \
+		-o "$WORK/$name.upatch" --vmlinux vendor/linux/vmlinux.h \
+		--name "$name" --key "$WORK/k.pem" \
+		--cert "$WORK/c.der" "$@" ) >"$WORK/$name.log" 2>&1
+}
+
+printf 'int t3007_value(void) { return 1; }\n' >"$WORK/lib.c"
+cc -O2 -fPIC -shared -Wl,-soname,libt3007.so.1 -o "$WORK/libt3007.so.1" \
+	"$WORK/lib.c" &&
+cc -O2 -fPIC -shared -o "$WORK/nosoname.so" "$WORK/lib.c" &&
+cc -O2 -fPIC -shared -Wl,-soname,"$(printf "lib%060d.so" 0)" \
+	-o "$WORK/longsoname.so" "$WORK/lib.c" ||
+	test_skip_all "could not build a shared library"
+
+# info_field <file.upatch> <key>: a key of its upatch info --json.
+info_field() {
+	../shirudo upatch info "$1" --json |
+		python3 -c "import json, sys; print(json.load(sys.stdin)[\"$2\"])"
+}
+
+test_expect_success '--replace-lib ships the library byte for byte' '
+	replace_lib_with relib --replace-lib "$WORK/libt3007.so.1" &&
+	grep -aq "/run/shirudo-so/relib.so" "$WORK/relib.upatch" &&
+	grep -aq "libt3007.so.1" "$WORK/relib.upatch" &&
+	test "$(info_field "$WORK/relib.upatch" library_len)" = \
+		"$(wc -c <"$WORK/libt3007.so.1")"
+'
+
+test_expect_success '--replace-lib requires no build of a libc' '
+	test "$(info_field "$WORK/relib.upatch" required_build)" = None
+'
+
+test_expect_success '--replace-lib refuses a upatch name its program cannot hold' '
+	long=$(printf "%0109d" 0) &&
+	! replace_lib_with "$long" --replace-lib "$WORK/libt3007.so.1" &&
+	grep -q "does not fit the 128 bytes" "$WORK/$long.log" &&
+	test ! -e "$WORK/$long.upatch"
+'
+
+test_expect_success '--replace-lib refuses a library without DT_SONAME' '
+	! replace_lib_with nosoname --replace-lib "$WORK/nosoname.so" &&
+	grep -q "has no DT_SONAME" "$WORK/nosoname.log" &&
+	test ! -e "$WORK/nosoname.upatch"
+'
+
+test_expect_success '--replace-lib refuses a DT_SONAME its program cannot hold' '
+	! replace_lib_with longsoname --replace-lib "$WORK/longsoname.so" &&
+	grep -q "does not fit the 64 bytes the program holds it in" "$WORK/longsoname.log" &&
+	test ! -e "$WORK/longsoname.upatch"
+'
+
+test_expect_success '--replace-func takes three parts' '
+	replace_lib_with parts --replace-func "$WORK/libt3007.so.1:t3007_value"
+	test $? -eq 2 &&
+	grep -q "takes <library.so>:<function>:<libc.so.6>" "$WORK/parts.log"
+'
+
+# replace_func_with <name> "<function>..." <option>...: build a probe with a
+# program and a REPLACE_FUNC() for each function, on fooFunc and barFunc
+# of the target in turn.
+replace_func_with() {
+	name=$1
+	declared=$2
+	shift 2
+	{
+		printf '%s\n' '// SPDX-License-Identifier: GPL-2.0 OR BSD-2-Clause' \
+			'#include "func_replace.h"' \
+			'char _license[] SEC("license") = "Dual BSD/GPL";'
+		probed=fooFunc
+		for func in $declared; do
+			printf 'REPLACE_FUNC(%s);\nSEC("uprobe.multi.s/%s:%s")\n' \
+				"$func" "$WORK/target" "$probed"
+			printf 'int replace_%s(struct pt_regs *ctx)\n{\n' "$func"
+			printf '\treturn func_replace(ctx, %s);\n}\n' "$func"
+			probed=barFunc
+		done
+	} >"$WORK/replace-func.bpf.c" &&
+	( cd .. && "$B" "$WORK/replace-func.bpf.c" \
+		-o "$WORK/$name.upatch" --vmlinux vendor/linux/vmlinux.h \
+		--extra-cflags "-Ivendor/libbpf -Iupatches/func-replace" \
+		--name "$name" --key "$WORK/k.pem" \
+		--cert "$WORK/c.der" "$@" ) >"$WORK/$name.log" 2>&1
+}
+
+# A libc for the builder to read: a library with a build ID and a dlopen.
+printf 'int t3007_one(void) { return 1; }\nint t3007_two(void) { return 2; }\n' \
+	>"$WORK/funcs.c"
+printf 'void *dlopen(const char *path, int flags) { return 0; }\n' >"$WORK/libc.c"
+cc -O2 -fPIC -shared -o "$WORK/funcs.so" "$WORK/funcs.c" &&
+cc -O2 -fPIC -shared -Wl,--build-id=sha1 -o "$WORK/libc.so.6" "$WORK/libc.c" &&
+cp "$WORK/libc.so.6" "$WORK/libc-other.so.6" ||
+	test_skip_all "could not build a shared library"
+ONE="$WORK/funcs.so:t3007_one:$WORK/libc.so.6"
+TWO="$WORK/funcs.so:t3007_two:$WORK/libc.so.6"
+
+test_expect_success '--replace-func given twice ships one library for two functions' '
+	replace_func_with refunc "t3007_one t3007_two" \
+		--replace-func "$ONE" --replace-func "$TWO" &&
+	test "$(info_field "$WORK/refunc.upatch" library_len)" = \
+		"$(wc -c <"$WORK/funcs.so")" &&
+	test "$(info_field "$WORK/refunc.upatch" required_build)" = "$WORK/libc.so.6"
+'
+
+test_expect_success '--replace-func with another library or libc is a usage error' '
+	replace_func_with otherlib "t3007_one t3007_two" --replace-func "$ONE" \
+		--replace-func "$WORK/libt3007.so.1:t3007_two:$WORK/libc.so.6"
+	test $? -eq 2 &&
+	grep -q "takes the same <library.so> and <libc.so.6> each time" "$WORK/otherlib.log" &&
+	replace_func_with otherlibc "t3007_one t3007_two" --replace-func "$ONE" \
+		--replace-func "$WORK/funcs.so:t3007_two:$WORK/libc-other.so.6"
+	test $? -eq 2 &&
+	grep -q "takes the same <library.so> and <libc.so.6> each time" "$WORK/otherlibc.log"
+'
+
+test_expect_success '--replace-func with a function given before is a usage error' '
+	replace_func_with again "t3007_one t3007_two" \
+		--replace-func "$ONE" --replace-func "$ONE"
+	test $? -eq 2 &&
+	grep -q "takes a <function> once" "$WORK/again.log"
+'
+
+test_expect_success '--replace-func refuses a function the program does not declare' '
+	! replace_func_with undeclared "t3007_one" \
+		--replace-func "$ONE" --replace-func "$TWO" &&
+	grep -q "declares no REPLACE_FUNC(t3007_two)" "$WORK/undeclared.log" &&
+	test ! -e "$WORK/undeclared.upatch"
+'
+
+test_expect_success '--replace-func refuses a declared function no option names' '
+	! replace_func_with unnamed "t3007_one t3007_two" --replace-func "$ONE" &&
+	grep -q "no --replace-func names t3007_two" "$WORK/unnamed.log" &&
+	test ! -e "$WORK/unnamed.upatch"
+'
+
+test_expect_success '--replace-lib with --replace-func is a usage error' '
+	replace_lib_with both --replace-lib "$WORK/libt3007.so.1" \
+		--replace-func "$WORK/libt3007.so.1:t3007_value:$WORK/libt3007.so.1"
+	test $? -eq 2 &&
+	grep -q "do not go together" "$WORK/both.log"
+'
+
+test_expect_success '--replace-lib with --unload or a .jar is a usage error' '
+	( cd .. && "$B" --unload relib --replace-lib "$WORK/libt3007.so.1" \
+		-o "$WORK/un.upatch" ) >"$WORK/un.log" 2>&1
+	test $? -eq 2 &&
+	grep -q "go with a .bpf.c or .bpf.o input" "$WORK/un.log" &&
+	( cd .. && "$B" "$WORK/agent.jar" --replace-lib "$WORK/libt3007.so.1" \
+		-o "$WORK/jar.upatch" ) >"$WORK/jar.log" 2>&1
+	test $? -eq 2 &&
+	grep -q "go with a .bpf.c or .bpf.o input" "$WORK/jar.log"
+'
+
+test_expect_success '--replace-func with --unload or a .jar is a usage error' '
+	func="$WORK/libt3007.so.1:t3007_value:$WORK/libt3007.so.1" &&
+	( cd .. && "$B" --unload refunc --replace-func "$func" \
+		-o "$WORK/funcun.upatch" ) >"$WORK/funcun.log" 2>&1
+	test $? -eq 2 &&
+	grep -q "go with a .bpf.c or .bpf.o input" "$WORK/funcun.log" &&
+	( cd .. && "$B" "$WORK/agent.jar" --replace-func "$func" \
+		-o "$WORK/funcjar.upatch" ) >"$WORK/funcjar.log" 2>&1
+	test $? -eq 2 &&
+	grep -q "go with a .bpf.c or .bpf.o input" "$WORK/funcjar.log"
+'
+
+test_expect_success '--bpf with --replace-lib or --replace-func is a usage error' '
+	replace_lib_with bpflib --bpf --replace-lib "$WORK/libt3007.so.1"
+	test $? -eq 2 &&
+	grep -q "bpf takes a BPF input without" "$WORK/bpflib.log" &&
+	test ! -e "$WORK/bpflib.upatch" &&
+	replace_func_with bpffunc t3007_value --bpf \
+		--replace-func "$WORK/libt3007.so.1:t3007_value:$WORK/libt3007.so.1"
+	test $? -eq 2 &&
+	grep -q "bpf takes a BPF input without" "$WORK/bpffunc.log" &&
+	test ! -e "$WORK/bpffunc.upatch"
 '
 
 test_expect_success 'a path missing from the sysroot is refused' '
