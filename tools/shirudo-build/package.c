@@ -2288,7 +2288,7 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		       const struct upatch_policy_label_entry *policies,
 		       __u32 nr_policies, const struct upatch_config *config,
 		       struct uprobe_source *uprobe_src,
-		       const struct replace_func *replace,
+		       const struct replace_func *replace_func, const char *replace_lib,
 		       const char *pkey_path, const char *cert_path)
 {
 	__u32 label_len = 0, policy_map_idx = 0, socket_policy_map_idx = 0;
@@ -2398,11 +2398,12 @@ int build_package_load(const char *bpf_o, const char *src_path,
 		memcpy(label_blob + 1, policies,
 		       label_len - sizeof(*label_blob));
 	}
-	if (replace) {
-		err = replace_func_prepare(obj, upatch_name, replace, uprobe_src, &shipped);
-		if (err)
-			goto out;
-	}
+	if (replace_func)
+		err = replace_func_prepare(obj, upatch_name, replace_func, uprobe_src, &shipped);
+	else if (replace_lib)
+		err = replace_lib_prepare(obj, upatch_name, replace_lib, &shipped);
+	if (err)
+		goto out;
 	err = finalize_object(obj, out_path, upatch_name, 0, NULL, src_path,
 			      label_blob, label_len, config ? &binding : NULL,
 			      uprobe_src, &shipped, pkey_path, cert_path);

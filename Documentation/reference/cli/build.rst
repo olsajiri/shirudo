@@ -29,7 +29,8 @@ Usage
                  [--emit-artifacts] [--bpf]
                  [--config-base <upatch-name> --config-map <map>
                   --config-key <n>]
-                 [--replace-func <library.so>:<function>:<libc.so.6>]...
+                 [--replace-func <library.so>:<function>:<libc.so.6>... |
+                  --replace-lib <library.so>]
    shirudo build --unload <upatch-name> [-o <path>]
                  [--payload-sha256 <hex> [--java]]
                  [--keys-dir <dir>] [--key <signing_key.pem>] [--cert <cert.der>]
@@ -360,8 +361,8 @@ Options
      - Embed the compiled ``.bpf.c`` or the supplied ``.bpf.o`` as an
        unsigned ELF object in a ``.upatch``. This mode writes no
        signature and takes none of ``--keys-dir``, ``--key``,
-       ``--cert``, ``--sysroot``, ``--uprobe-file`` and
-       ``--replace-func``. See
+       ``--cert``, ``--sysroot``, ``--uprobe-file``,
+       ``--replace-func`` and ``--replace-lib``. See
        :doc:`/reference/formats/upatch-format`.
    * - ``--config-base``
      - ``<upatch-name>``
@@ -399,7 +400,22 @@ Options
        ``replace_dlopen_off`` and records its path and build ID in the
        ``UPBI`` section, which the target checks on load. The value is
        split at its first two colons. Only with a ``.bpf.c`` or
-       ``.bpf.o`` input, and not with ``--bpf`` or ``--config-base``.
+       ``.bpf.o`` input, and not with ``--replace-lib``, ``--bpf`` or
+       ``--config-base``.
+   * - ``--replace-lib``
+     - ``<library.so>``
+     - none
+     - Ship ``<library.so>`` in the ``SLIB`` section, for a uprobe on
+       the dynamic linker that makes a process load it wherever it asks
+       for the library's ``DT_SONAME``. The builder refuses a library
+       without one or with one of 64 bytes or more, and writes the
+       ``DT_SONAME`` to the ``replace_lib_soname`` rodata variable and
+       the path the target installs the library at,
+       ``/run/shirudo-so/<name of the upatch>.so``, to
+       ``replace_lib_path``. The name of the upatch has at most 108
+       bytes, as with ``--replace-func``. The upatch requires no build
+       of libc. Only with a ``.bpf.c`` or ``.bpf.o`` input, and not
+       with ``--replace-func``, ``--bpf`` or ``--config-base``.
    * - ``--unload``
      - ``<name>``
      - none
@@ -450,14 +466,20 @@ Exit status
        hexadecimal characters, a ``--uprobe-file`` that is not
        ``<path>=<file>`` with an absolute ``<path>``, or names a
        ``<path>`` twice or a 65th one, or ``--sysroot`` or
-       ``--uprobe-file`` with ``--unload`` or a ``.jar`` input. The
+       ``--uprobe-file`` with ``--unload`` or a ``.jar`` input, a
+       ``--replace-func`` without its three parts, with a
+       ``<library.so>`` or ``<libc.so.6>`` other than the first one's,
+       with a ``<function>`` given before or a 33rd one,
+       ``--replace-func`` with ``--replace-lib``, or either with
+       ``--unload`` or a ``.jar`` input. The
        ``--bpf`` option refuses ``.jar`` input, ``--unload``,
        ``--keys-dir``, ``--key``, ``--cert``, ``--sysroot``,
-       ``--uprobe-file`` and ``--replace-func``. ``--config-base``,
-       ``--config-map`` and ``--config-key`` are refused one without the
-       others, with ``--bpf``, ``--unload``, ``--replace-func`` or a
-       ``.jar`` input, and ``--config-key`` past 4294967295. Also a usage
-       error of ``image sign-root``.
+       ``--uprobe-file``, ``--replace-func`` and ``--replace-lib``.
+       ``--config-base``, ``--config-map`` and ``--config-key`` are
+       refused one without the others, with ``--bpf``, ``--unload``,
+       ``--replace-func``, ``--replace-lib`` or a ``.jar`` input, and
+       ``--config-key`` past 4294967295. Also a usage error of ``image
+       sign-root``.
        ``--rust-sysroot`` requires a ``.bpf.rs`` input, and ``--vmlinux``
        and ``--extra-cflags`` cannot be used with Rust input.
    * - 127

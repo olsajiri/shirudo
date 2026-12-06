@@ -2,8 +2,9 @@
 /*
  * Copyright (c) 2026 Authors of shirudo
  *
- * What the builder bakes into a upatch that replaces a function in a
- * process: the shared library it ships and the offsets its uprobe needs.
+ * What the builder bakes into a upatch that ships a shared library: the
+ * library and what its uprobe needs to replace a function with the
+ * library's or to have the dynamic linker load it in place of another.
  */
 
 #ifndef SHIRUDO_BUILD_REPLACE_H
@@ -77,5 +78,23 @@ void replace_out_free(struct replace_out *out);
 int replace_func_prepare(struct bpf_object *obj, const char *name,
 			 const struct replace_func *spec, struct uprobe_source *src,
 			 struct replace_out *out) __must_check;
+
+/**
+ * replace_lib_prepare() - section and rodata of a --replace-lib build
+ * @obj: the object, not loaded yet, whose rodata is set
+ * @name: name of the upatch
+ * @lib_path: the library
+ * @out: zeroed by the caller; the SLIB section, freed with
+ *       replace_out_free()
+ *
+ * The rodata gets where the target installs the library and the library's
+ * DT_SONAME.
+ *
+ * Return: 0, -ENOENT for a library without DT_SONAME or a rodata variable
+ * missing, -EINVAL or -ENAMETOOLONG for one of the wrong kind or size, or
+ * -errno.
+ */
+int replace_lib_prepare(struct bpf_object *obj, const char *name, const char *lib_path,
+			struct replace_out *out) __must_check;
 
 #endif /* SHIRUDO_BUILD_REPLACE_H */
