@@ -248,113 +248,125 @@ int elf_func_vaddr(const char *path, const char *name, __u64 *vaddr)
 /* The resolved offsets are counted in a __u32. */
 BUILD_BUG_ON(UPATCH_UPROBE_OFFSETS_MAX > UINT32_MAX);
 
+static __u32 sort_unique(__u64 *v, __u32 nr)
+{
+	__u32 i, unique;
+
+	if (!nr)
+		return 0;
+	qsort(v, nr, sizeof(*v), u64_cmp);
+	for (i = 1, unique = 1; i < nr; i++) {
+		if (v[i] != v[unique - 1])
+			v[unique++] = v[i];
+	}
+	return unique;
+}
+
+static int alloc_offsets(struct elf_target *out, size_t nr)
+{
+	if (nr > UPATCH_UPROBE_OFFSETS_MAX)
+		return -E2BIG;
+	out->offsets = xcalloc(nr, sizeof(*out->offsets));
+	if (!out->offsets)
+		return -ENOMEM;
+	out->offsets_cap = (__u32)nr;
+	return 0;
+}
+
+/* The binary at path, open, and its build ID in out. */
+static int open_binary(const char *path, struct elf_fd *bin, struct elf_target *out)
+{
+	int ret;
+
+	memset(out, 0, sizeof(*out));
+	ret = open_elf(path, bin);
+	if (ret)
+		return ret;
+	ret = elf_build_id(bin->elf, out->build_id, &out->build_id_len);
+	if (ret)
+		elf_close(bin);
+	return ret;
+}
+
+/*
+ * libbpf matches the symbols of uprobe.multi and turns each address into
+ * a file offset.
+ */
+static int pattern_offsets(const char *path, const char *pattern, struct elf_target *out)
+{
+	unsigned long *resolved = NULL;
+	size_t i, nr = 0;
+	int ret;
+
+	ret = elf_resolve_pattern_offsets(path, pattern, &resolved, &nr);
+	if (ret)
+		return ret;
+	ret = nr ? alloc_offsets(out, nr) : -ENOENT;
+	for (i = 0; !ret && i < nr; i++)
+		out->offsets[i] = resolved[i];
+	if (!ret)
+		out->nr_offsets = (__u32)nr;
+	libc_free(resolved);
+	return ret;
+}
+
 int elf_target_resolve(const char *path, const char *pattern,
 		       struct elf_target *out)
 {
-	Elf *elf = NULL;
-	unsigned long *resolved_offsets = NULL;
-	__u32 i, unique;
-	size_t nr_resolved = 0;
-	int fd, err;
+	struct elf_fd bin;
+	int ret;
 
 	if (!path || path[0] != '/' || !pattern || !pattern[0] || !out)
 		return -EINVAL;
-	memset(out, 0, sizeof(*out));
-	if (elf_version(EV_CURRENT) == EV_NONE)
-		return -EINVAL;
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return -errno;
-	elf = elf_begin(fd, ELF_C_READ_MMAP, NULL);
-	if (!elf || elf_kind(elf) != ELF_K_ELF) {
-		err = -EINVAL;
-		goto out;
-	}
-	err = elf_build_id(elf, out->build_id, &out->build_id_len);
-	if (err)
-		goto out;
-
-	/*
-	 * libbpf owns the ELF symbol matching and virtual-address-to-file-offset
-	 * conversion used by uprobe.multi. Keep only the build-ID extraction above
-	 * in this shirudo-specific adapter.
-	 */
-	err = elf_resolve_pattern_offsets(path, pattern,
-					  &resolved_offsets, &nr_resolved);
-	if (err)
-		goto out;
-	if (nr_resolved == 0) {
-		err = -ENOENT;
-		goto out;
-	}
-	if (nr_resolved > UPATCH_UPROBE_OFFSETS_MAX) {
-		err = -E2BIG;
-		goto out;
-	}
-	out->offsets = xcalloc(nr_resolved, sizeof(*out->offsets));
-	out->offsets_cap = (__u32)nr_resolved;
-	if (!out->offsets) {
-		err = -ENOMEM;
-		goto out;
-	}
-	for (i = 0; i < nr_resolved; i++)
-		out->offsets[i] = resolved_offsets[i];
-	out->nr_offsets = (__u32)nr_resolved;
-	libc_free(resolved_offsets);
-	resolved_offsets = NULL;
-
-	qsort(out->offsets, out->nr_offsets, sizeof(*out->offsets), u64_cmp);
-	for (i = 1, unique = 1; i < out->nr_offsets; i++) {
-		if (out->offsets[i] != out->offsets[unique - 1])
-			out->offsets[unique++] = out->offsets[i];
-	}
-	out->nr_offsets = unique;
-	err = 0;
-out:
-	if (elf)
-		elf_end(elf);
-	close(fd);
-	libc_free(resolved_offsets);
-	if (err)
+	ret = open_binary(path, &bin, out);
+	if (ret)
+		return ret;
+	ret = pattern_offsets(path, pattern, out);
+	elf_close(&bin);
+	if (ret) {
 		elf_target_free(out);
-	return err;
+		return ret;
+	}
+	out->nr_offsets = sort_unique(out->offsets, out->nr_offsets);
+	return 0;
+}
+
+static int func_offset(const struct elf_fd *bin, const char *path, const char *func, __u64 *off)
+{
+	long ret = elf_find_func_offset(bin->elf, path, func);
+
+	if (ret < 0)
+		return (int)ret;
+	*off = (__u64)ret;
+	return 0;
 }
 
 int elf_target_resolve_func(const char *path, const char *func, __u64 offset,
 			    struct elf_target *out)
 {
+	struct elf_fd bin;
 	struct stat st;
 	__u64 base = 0;
-	long func_off;
-	int fd, err;
+	int ret;
 
 	if (!path || path[0] != '/' || (func && !func[0]) || !out)
 		return -EINVAL;
-	memset(out, 0, sizeof(*out));
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return -errno;
-	if (fstat(fd, &st) != 0) {
-		err = -errno;
-		close(fd);
-		return err;
+	ret = open_binary(path, &bin, out);
+	if (ret)
+		return ret;
+	if (fstat(bin.fd, &st))
+		ret = -errno;
+	else if (func)
+		ret = func_offset(&bin, path, func, &base);
+	elf_close(&bin);
+	if (!ret && (check_add_overflow(base, offset, &base) || base >= (__u64)st.st_size))
+		ret = -ERANGE;
+	if (!ret)
+		ret = alloc_offsets(out, 1);
+	if (ret) {
+		elf_target_free(out);
+		return ret;
 	}
-	err = elf_build_id_fd(fd, out->build_id, &out->build_id_len);
-	close(fd);
-	if (err)
-		return err;
-	if (func) {
-		func_off = elf_find_func_offset_from_file(path, func);
-		if (func_off < 0)
-			return (int)func_off;
-		base = (__u64)func_off;
-	}
-	if (check_add_overflow(base, offset, &base) || base >= (__u64)st.st_size)
-		return -ERANGE;
-	out->offsets = xcalloc(1, sizeof(*out->offsets));
-	if (!out->offsets)
-		return -ENOMEM;
-	out->offsets_cap = 1;
 	out->offsets[0] = base;
 	out->nr_offsets = 1;
 	return 0;

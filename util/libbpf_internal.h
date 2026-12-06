@@ -24,7 +24,7 @@ int elf_resolve_pattern_offsets(const char *binary_path,
 				const char *pattern,
 				unsigned long **poffsets,
 				size_t *pcnt);
-long elf_find_func_offset_from_file(const char *binary_path,
-				    const char *name);
+long elf_find_func_offset(Elf *elf, const char *binary_path,
+			  const char *name);
 
 #endif /* SHIRUDO_LIBBPF_INTERNAL_H */
