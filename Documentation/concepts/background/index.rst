@@ -20,6 +20,7 @@ its page.
    bpf-lsm
    fentry-fexit
    fmod-ret
+   replace-func-lib
    keyrings
    xattrs
    dm-verity
