@@ -38,9 +38,9 @@ Every entry has a stable ID that commits, issues and other pages cite:
      - Assumptions the goals depend on, and whether shirudo checks them.
    * - ADV-A to ADV-G
      - Adversaries.
-   * - T1 to T15
+   * - T1 to T16
      - Threats shirudo addresses, each with a fact box.
-   * - R1 to R30
+   * - R1 to R31
      - Residual risks: known and bounded limits of the mechanisms.
    * - U1 to U20
      - Threats to resolve: gaps in the code that are not closed yet.
@@ -1960,6 +1960,57 @@ is measured or trusted, and none of it fails the load.
    ``java-attach-proc``
 :Residual: :ref:`R2 <tm-r2>`, :ref:`R24 <tm-r24>`
 
+T16 Redirecting a process into a library the operator did not sign
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A BPF upatch built with ``--replace-func`` carries a shared library in
+its signed ``SLIB`` section. Its uprobe makes the probed process call
+``dlopen()`` of the library and then enter a function in it, for which
+it maps a page for the path with ``bpf_user_anon_mmap()``, writes the
+page and the process's stack with ``bpf_copy_to_user()`` and unmaps the
+page with ``bpf_user_munmap()``. Root who could call those kfuncs from a
+program of its own, swap the installed library, or make the offset land
+in another libc would run code the operator never signed in every
+process the probe reaches.
+
+The verifier asks the lockdown hook for ``LOCKDOWN_BPF_WRITE_USER``
+when it loads a program that calls one of the three kfuncs. Only a
+signed loader loads a program, so ``lsm/locked_down`` lets the reason
+through for a task with runtime authority and refuses it for every
+other task, which ``BpfWriteUser`` counts. The verifier asks for the
+same reason when a program calls ``bpf_probe_write_user()``, and the
+hook cannot tell the two apart, so a signed upatch may call that helper
+as well; func-replace does not, and has no path that works without the
+kfuncs. func-replace maps an executable page in the process and writes
+a trampoline to it with ``bpf_copy_to_user()``, the same assembled
+bytes for every upatch, carried in the signed program; the process runs
+none of its own code into it. The library is written sealed to ``/run/shirudo-so/<upatch>.so``
+before the uprobe attaches, in a directory ``init`` makes and labels
+like the Java directory, and unload and purge remove it. The section
+holds the library alone, and the target names the file after the
+upatch, so no artifact places a file anywhere else. The builder
+resolves ``dlopen()`` in the libc the operator names and records its
+path and build ID in the signed ``UPBI`` section; the target refuses
+the load with ``binary_mismatch`` when the libc at that path differs.
+The uprobe finds libc in the process by file name, so a process that
+maps another file of that name, as one in a container does, is
+redirected into it (R31).
+
+.. rst-class:: facts
+
+:Adversary: ADV-B, root on the target without the signing key
+:Enforced at: ``lsm/locked_down`` for the kfuncs and the helper;
+   ``lsm.s/file_open`` and the seal's inode hooks for the library; the
+   build ID check of the ``UPBI`` section in userspace
+:Refusal: ``EPERM`` for the kfuncs and the helper outside the signed
+   loader;
+   ``binary_mismatch`` for another libc; ``EACCES`` on the library
+:Counters: ``BpfWriteUser``; ``SealWrite``, ``SealUnlink``,
+   ``SealRename``, ``SealSetattr``, ``SealXattr`` for the library
+:Tests: ``t3132``
+:Proofs: ``upatch-signed-sections``, ``upatch-binary-id``
+:Residual: R31
+
 Residual risks
 --------------
 
@@ -2878,6 +2929,26 @@ or a reading of a code path that is not reproduced yet, and what a
 deployer can do meanwhile.
 
 .. _tm-u1:
+
+R31 A replaced function trusts the process's own mappings and runs an injected trampoline
+   The uprobe of a function-replacing upatch writes a trampoline into
+   the process and runs it; the trampoline calls the process's own
+   ``dlopen()`` and jumps to the replacement. It finds libc by the file
+   name of a mapping and takes ``dlopen()``'s address from the start of
+   the lowest such mapping, so a process that maps a different
+   ``libc.so.6``, such as one in a container, enters code at an offset
+   meant for another file, though the target checks the build ID of the
+   libc at the path the build named. The trampoline reads where the
+   library loaded from the handle ``dlopen()`` returns, a glibc
+   ``struct link_map``, so a process that changes that memory chooses
+   where its own calls go. The code page the trampoline runs from is
+   executable and, like the data page and the library, stays mapped in
+   the process after the unload, though the probe is gone. The upatch
+   replaces only a function that begins with
+   ``endbr64`` and leaves any other alone; the trampoline enters the
+   replacement with every register and the stack as the caller left
+   them. ``upatch get`` shows the resolutions that failed in the
+   ``replace_errors`` map.
 
 U1 Verification passes without a pinned key or an expected state
    :Affects: ``shirudo attest verify``.

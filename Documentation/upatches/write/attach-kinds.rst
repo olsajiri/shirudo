@@ -388,7 +388,7 @@ shirudo allows only inside a signed loader. A glob that matches several
 functions sends each of them to the one replacement of its program. The
 replaced function has to begin with ``endbr64``, and the trampoline
 enters the replacement with every register and the stack as the caller
-left them.
+left them (R31 in :doc:`/security/threat-model`).
 
 .. list-table::
    :header-rows: 1
