@@ -12,15 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
-
-#include <linux/openat2.h>
 
 #include <shirudo/misc.h>
 #include <shirudo/string.h>
 #include <shirudo/upatch.h>
 
+#include "io.h"
 #include "log.h"
 #include "malloc.h"
 #include "uprobe-source.h"
@@ -106,21 +104,17 @@ int uprobe_source_set_sysroot(struct uprobe_source *src, const char *dir)
  */
 static int open_in_sysroot(int rootfd, const char *target)
 {
-	struct open_how how = {
-		.flags = O_RDONLY | O_CLOEXEC,
-		.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS,
-	};
 	struct stat st;
-	long fd;
+	int fd;
 
-	fd = syscall(SYS_openat2, rootfd, target, &how, sizeof(how));
+	fd = open_in_root(rootfd, target, O_RDONLY);
 	if (fd < 0)
-		return -errno;
-	if (fstat((int)fd, &st) || !S_ISREG(st.st_mode)) {
-		close((int)fd);
+		return fd;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+		close(fd);
 		return -EINVAL;
 	}
-	return (int)fd;
+	return fd;
 }
 
 static int read_from_sysroot(const struct uprobe_source *src,
