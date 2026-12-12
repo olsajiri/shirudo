@@ -1695,6 +1695,42 @@ build_func_replace_fixture()
 	)
 }
 
+# Two programs on two binaries, the test target and the library it links,
+# enter two functions of the one library the upatch ships.
+build_func_replace_many_fixture()
+{
+	local libc=/usr/lib/x86_64-linux-gnu/libc.so.6
+	local name=shirudo-test-func-replace-many
+	local keys_dir="$1"
+
+	[ -s "$FIXTURE_WORK/sysroot$libc" ] || return 0
+	"${CC:-cc}" -O2 -fPIC -shared -Wl,--build-id=sha1 -DFUNC_REPLACE_MANY_SHIPPED \
+		-o "$FIXTURE_WORK/func-replace-many-shipped.so" \
+		"$REPO_ROOT/testing/fixtures/func-replace-many-lib.c"
+	(
+		cd "$REPO_ROOT"
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			"$REPO_ROOT/testing/fixtures/func-replace-many.bpf.c" \
+			-o "$TMP_DIR/fixtures/$name.upatch" \
+			--name "$name" \
+			--vmlinux "$REPO_ROOT/vendor/linux/vmlinux.h" \
+			--extra-cflags "-I$REPO_ROOT/vendor/libbpf -I$REPO_ROOT/upatches/func-replace" \
+			--replace-func "$FIXTURE_WORK/func-replace-many-shipped.so:fooFunc:$libc" \
+			--replace-func "$FIXTURE_WORK/func-replace-many-shipped.so:barFunc:$libc" \
+			--uprobe-file "$libc=$FIXTURE_WORK/sysroot$libc" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der" &&
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			--unload "$name" \
+			--payload-sha256 "$("$REPO_ROOT/shirudo" upatch info \
+				"$TMP_DIR/fixtures/$name.upatch" \
+				--json | python3 -c 'import json,sys; print(json.load(sys.stdin)["payload_sha256"])')" \
+			-o "$TMP_DIR/fixtures/$name.unload.upatch" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der"
+	)
+}
+
 build_policy_labels_fixture()
 {
 	local source_dir="$FIXTURE_WORK/policy-labels"
@@ -1814,6 +1850,14 @@ mkdir -p "$TMP_DIR/fixtures/decoders" "$FIXTURE_WORK/trusted" \
 "${CC:-cc}" -O0 -g -fcf-protection=full -pthread -Wl,--build-id=sha1 \
 	-o /tmp/shirudo-test-func-replace-target \
 	"$REPO_ROOT/testing/fixtures/func-replace-target.c"
+"${CC:-cc}" -O0 -g -fPIC -shared -Wl,--build-id=sha1 \
+	-Wl,-soname,libshirudo-test-func-replace-many.so.1 \
+	-o /tmp/libshirudo-test-func-replace-many.so.1 \
+	"$REPO_ROOT/testing/fixtures/func-replace-many-lib.c"
+"${CC:-cc}" -O0 -g -pthread -Wl,--build-id=sha1 -Wl,-rpath,'$ORIGIN' \
+	-o /tmp/shirudo-test-func-replace-many-target \
+	"$REPO_ROOT/testing/fixtures/func-replace-many-target.c" \
+	/tmp/libshirudo-test-func-replace-many.so.1
 
 pids=()
 if [[ -d "$FIXTURE_WORK/rust-objects" ]]; then
@@ -1878,6 +1922,7 @@ queue_fixture build_java_agent_fixture
 queue_fixture build_metrics_bridge_fixture
 queue_fixture build_java_many_fixture
 queue_fixture build_func_replace_fixture "$FIXTURE_WORK/trusted"
+queue_fixture build_func_replace_many_fixture "$FIXTURE_WORK/trusted"
 wait_fixture_jobs
 
 basic_payload="$($REPO_ROOT/shirudo upatch info \
@@ -2063,6 +2108,10 @@ mv /tmp/shirudo-test-usdt-target \
 	"$TMP_DIR/fixtures/shirudo-test-usdt-target"
 mv /tmp/shirudo-test-func-replace-target \
 	"$TMP_DIR/fixtures/shirudo-test-func-replace-target"
+mv /tmp/shirudo-test-func-replace-many-target \
+	"$TMP_DIR/fixtures/shirudo-test-func-replace-many-target"
+mv /tmp/libshirudo-test-func-replace-many.so.1 \
+	"$TMP_DIR/fixtures/libshirudo-test-func-replace-many.so.1"
 
 cp "$REPO_ROOT/upatches/kernel-cve/sources/cve-2026-31431-crypto-algif-aead-copy-fail/reproducer/cve-2026-31431-repro.py" \
 	"$TMP_DIR/fixtures/cve-2026-31431-repro.py"

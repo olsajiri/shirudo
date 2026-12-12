@@ -577,6 +577,14 @@ unit tests offline with the pinned Rust toolchain.
        long the loads, the start and the unloads took, and keeps the
        time of each load and unload in ``t3127-times.txt`` beside its
        log.
+   * - ``t3127-func-replace-many``
+     - A upatch built with two ``--replace-func`` attaches one
+       ``uprobe.multi.s`` program to a test program and one to the
+       library it links. The program then runs the two functions of the
+       one shipped library in place of its own and the linked
+       library's, on a thread that calls the first one first and on a
+       thread that calls the second one first, and after the unload it
+       runs the originals again and the library is gone.
    * - ``t3131-plain-bpf-refused``
      - ``upatch load`` refuses an unsigned BPF object from ``build
        --bpf`` in its parse phase as ``parser_rejected`` with
