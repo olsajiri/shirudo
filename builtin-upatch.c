@@ -1351,10 +1351,13 @@ static int uprobe_target_unread(const char *path, int err)
 	return -err;
 }
 
-static int uprobe_target_reopen(const struct prog_spec *spec, int root_fd,
-				struct stat *st)
+/*
+ * The regular file at path under root_fd, opened read-only, and its stat
+ * in *st. O_PATH comes first, so that a FIFO or a device node there is
+ * never opened for reading.
+ */
+static int open_binary(const char *path, int root_fd, struct stat *st)
 {
-	const char *path = spec->uprobe_path;
 	char proc_path[64];
 	int path_fd, fd;
 
@@ -1381,15 +1384,36 @@ static int uprobe_target_reopen(const struct prog_spec *spec, int root_fd,
 	return fd;
 }
 
+/* Whether the ELF file at fd, which path names, has the GNU build ID given. */
+static int binary_build_check(const char *path, int fd, const __u8 *build_id,
+			      __u32 build_id_len)
+{
+	char have_hex[2 * UPATCH_BUILD_ID_MAX + 1];
+	char want_hex[2 * UPATCH_BUILD_ID_MAX + 1];
+	__u8 have[UPATCH_BUILD_ID_MAX];
+	__u32 have_len = 0;
+	int ret;
+
+	ret = elf_build_id_fd(fd, have, &have_len);
+	if (ret) {
+		pr_err("upatch: uprobe target %s has no build ID shirudo can read",
+		       path);
+		return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
+	}
+	if (have_len == build_id_len && !memcmp(have, build_id, have_len))
+		return 0;
+	hex_encode(have, have_len, have_hex);
+	hex_encode(build_id, build_id_len, want_hex);
+	pr_err("upatch: uprobe target %s has build ID %s, the upatch was built for %s",
+	       path, have_hex, want_hex);
+	return -ESTALE;
+}
+
 static int uprobe_target_check(const struct prog_spec *spec, int fd)
 {
-	char have[2 * UPATCH_BUILD_ID_MAX + 1];
-	char want[2 * UPATCH_BUILD_ID_MAX + 1];
 	const char *path = spec->uprobe_path;
-	__u8 build_id[UPATCH_BUILD_ID_MAX];
-	__u32 build_id_len = 0, i;
 	struct stat st;
-	int ret;
+	__u32 i;
 
 	if (fstat(fd, &st) != 0)
 		return uprobe_target_unread(path, errno);
@@ -1413,20 +1437,7 @@ static int uprobe_target_check(const struct prog_spec *spec, int fd)
 		       path, (__s64)st.st_size, spec->usdt_ref_ctr_offsets[i]);
 		return -ERANGE;
 	}
-	ret = elf_build_id_fd(fd, build_id, &build_id_len);
-	if (ret) {
-		pr_err("upatch: uprobe target %s has no build ID shirudo can read",
-		       path);
-		return ret == -EACCES || ret == -EPERM ? ret : -ESTALE;
-	}
-	if (build_id_len == spec->build_id_len &&
-	    !memcmp(build_id, spec->build_id, build_id_len))
-		return 0;
-	hex_encode(build_id, build_id_len, have);
-	hex_encode(spec->build_id, spec->build_id_len, want);
-	pr_err("upatch: uprobe target %s has build ID %s, the upatch was built for %s",
-	       path, have, want);
-	return -ESTALE;
+	return binary_build_check(path, fd, spec->build_id, spec->build_id_len);
 }
 
 /* 0, or the -errno of the first target that fails, which *failed names. */
@@ -1449,7 +1460,7 @@ static int prepare_uprobe_targets(struct prog_spec *specs, __u32 nr_progs,
 			       spec->uprobe_path);
 			return -ESTALE;
 		}
-		fd = uprobe_target_reopen(spec, root_fd, &spec->target_stat);
+		fd = open_binary(spec->uprobe_path, root_fd, &spec->target_stat);
 		if (fd < 0)
 			return fd;
 		ret = uprobe_target_check(spec, fd);
