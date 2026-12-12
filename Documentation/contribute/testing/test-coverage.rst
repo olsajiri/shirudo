@@ -590,6 +590,16 @@ unit tests offline with the pinned Rust toolchain.
        load and unload events carry the signed payload digests.
        When supplied with ``rust-core-e2e.bpf.o``, it also checks Rust
        CO-RE field reads, a helper, a kfunc and the signed event chain.
+   * - ``t3132-func-replace``
+     - A ``uprobe`` upatch built with ``--replace-func`` is refused with
+       ``binary_mismatch`` when the probed program is another build. Its
+       load installs the library sealed in ``/run/shirudo-so``. A program
+       that was already running before the load then runs the library's
+       ``fooFunc`` in place of its own on the main thread and on four
+       threads at once, in one hit, and so does a program started after
+       the load. A program whose ``dlopen()`` of the library fails runs
+       its own. After the unload the same process runs its own ``fooFunc``
+       again and the library is gone.
 
 ``tpm`` (4)
 ~~~~~~~~~~~

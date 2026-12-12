@@ -445,6 +445,23 @@ build_payload_in_container()
 		"$FIXTURE_WORK/inputs/source-files" "$TMP_DIR" "$FIXTURE_WORK"
 }
 
+# The func-replace fixture bakes the offsets of the libc its target runs,
+# which is the runtime image's, not the build host's. arch.sh names that
+# libc, and none where the fixture is not built.
+copy_runtime_libc()
+{
+	local libc=$TEST_VM_ARCH_LIBC
+
+	[[ -n "$libc" ]] || return 0
+	# shellcheck source=testing/vm/guestfs.sh
+	. "$REPO_ROOT/testing/vm/guestfs.sh"
+	guestfs_setup
+	mkdir -p "$FIXTURE_WORK/sysroot${libc%/*}"
+	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
+		download "$libc" "$FIXTURE_WORK/sysroot$libc" ||
+		die "cannot read $libc of $RUNTIME_IMAGE"
+}
+
 command -v flock >/dev/null 2>&1 ||
 	die "flock is required; install it with: $(test_vm_install_cmd util-linux)"
 
@@ -486,6 +503,7 @@ if [[ -n ${TEST_VM_RUST_OBJECTS:-} ]]; then
 	(cd "$FIXTURE_WORK/rust-objects" && sha256sum "${rust_inputs[@]}") \
 		>"$TMP_DIR/fixtures/rust/inputs.sha256"
 fi
+copy_runtime_libc
 if [[ "$BUILD_CONTAINER" == 0 ]]; then
 	"$REPO_ROOT/testing/vm/build-bundle-payload.sh" "$TMP_DIR" "$FIXTURE_WORK"
 else
