@@ -32,6 +32,7 @@ if [ "$TEST_VM_ARCH" = aarch64 ]; then
 	# for x86-64 only.
 	TEST_VM_ARCH_LIBC=
 	TEST_VM_ARCH_RTLD=
+	TEST_VM_ARCH_LIBCRYPTO=
 else
 	TEST_VM_ARCH_QEMU=qemu-system-x86_64
 	TEST_VM_ARCH_QEMU_DEB=qemu-system-x86
@@ -44,6 +45,7 @@ else
 	TEST_VM_ARCH_MIRROR=https://archive.ubuntu.com/ubuntu
 	TEST_VM_ARCH_LIBC=/usr/lib/x86_64-linux-gnu/libc.so.6
 	TEST_VM_ARCH_RTLD=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+	TEST_VM_ARCH_LIBCRYPTO=/usr/lib/x86_64-linux-gnu/libcrypto.so.3
 fi
 
 # dnf on Fedora, RHEL and their derivatives as os-release names them,

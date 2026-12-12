@@ -589,6 +589,13 @@ unit tests offline with the pinned Rust toolchain.
        long the loads, the start and the unloads took, and keeps the
        time of each load and unload in ``t3127-times.txt`` beside its
        log.
+   * - ``t3129-func-replace-openssl``
+     - A ``uprobe.multi.s`` upatch built with ``--replace-func`` on
+       ``OpenSSL_version`` of the runtime image's ``libcrypto.so.3``
+       installs its library sealed in ``/run/shirudo-so``. ``ssh -V``,
+       ``openssl version`` and ``ssl.OPENSSL_VERSION`` of ``python3``
+       then print the string of the library's function, and after the
+       unload the version of libcrypto again and the library is gone.
    * - ``t3127-func-replace-many``
      - A upatch built with two ``--replace-func`` attaches one
        ``uprobe.multi.s`` program to a test program and one to the

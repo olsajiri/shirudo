@@ -2020,7 +2020,7 @@ the load with ``binary_mismatch`` on another (R32).
    ``binary_mismatch`` for another libc; ``EACCES`` on the library
 :Counters: ``BpfWriteUser``; ``SealWrite``, ``SealUnlink``,
    ``SealRename``, ``SealSetattr``, ``SealXattr`` for the library
-:Tests: ``t3127``, ``t3128``, ``t3132``
+:Tests: ``t3127``, ``t3128``, ``t3129``, ``t3132``
 :Proofs: ``upatch-signed-sections``, ``upatch-binary-id``
 :Residual: R31, R32
 

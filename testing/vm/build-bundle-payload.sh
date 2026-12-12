@@ -1731,6 +1731,41 @@ build_func_replace_many_fixture()
 	)
 }
 
+# The libcrypto it probes and the libc it names are the runtime image's,
+# which build-bundle.sh copies into the sysroot.
+build_func_replace_openssl_fixture()
+{
+	local libcrypto=/usr/lib/x86_64-linux-gnu/libcrypto.so.3
+	local libc=/usr/lib/x86_64-linux-gnu/libc.so.6
+	local keys_dir="$1"
+
+	[ -s "$FIXTURE_WORK/sysroot$libcrypto" ] || return 0
+	"${CC:-cc}" -O2 -fPIC -shared -Wl,--build-id=sha1 \
+		-o "$FIXTURE_WORK/openssl-version-replacement.so" \
+		"$REPO_ROOT/testing/fixtures/openssl-version-replacement.c"
+	(
+		cd "$REPO_ROOT"
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			"$REPO_ROOT/testing/fixtures/func-replace-openssl.bpf.c" \
+			-o "$TMP_DIR/fixtures/shirudo-test-func-replace-openssl.upatch" \
+			--name shirudo-test-func-replace-openssl \
+			--vmlinux "$REPO_ROOT/vendor/linux/vmlinux.h" \
+			--extra-cflags "-I$REPO_ROOT/vendor/libbpf -I$REPO_ROOT/upatches/func-replace" \
+			--replace-func "$FIXTURE_WORK/openssl-version-replacement.so:OpenSSL_version:$libc" \
+			--sysroot "$FIXTURE_WORK/sysroot" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der" &&
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			--unload shirudo-test-func-replace-openssl \
+			--payload-sha256 "$("$REPO_ROOT/shirudo" upatch info \
+				"$TMP_DIR/fixtures/shirudo-test-func-replace-openssl.upatch" \
+				--json | python3 -c 'import json,sys; print(json.load(sys.stdin)["payload_sha256"])')" \
+			-o "$TMP_DIR/fixtures/shirudo-test-func-replace-openssl.unload.upatch" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der"
+	)
+}
+
 # The dynamic linker it probes is the runtime image's, which build-bundle.sh
 # copies into the sysroot with its debug file, where the builder finds the
 # function it probes.
@@ -1967,6 +2002,7 @@ queue_fixture build_metrics_bridge_fixture
 queue_fixture build_java_many_fixture
 queue_fixture build_func_replace_fixture "$FIXTURE_WORK/trusted"
 queue_fixture build_func_replace_many_fixture "$FIXTURE_WORK/trusted"
+queue_fixture build_func_replace_openssl_fixture "$FIXTURE_WORK/trusted"
 queue_fixture build_lib_replace_fixture "$FIXTURE_WORK/trusted"
 wait_fixture_jobs
 

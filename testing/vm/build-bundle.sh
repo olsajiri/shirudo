@@ -445,15 +445,17 @@ build_payload_in_container()
 		"$FIXTURE_WORK/inputs/source-files" "$TMP_DIR" "$FIXTURE_WORK"
 }
 
-# The func-replace fixture bakes the offsets of the libc its target runs,
+# The func-replace fixtures bake the offsets of the libc their targets run,
+# the one for OpenSSL the offset of the function it probes in libcrypto,
 # and the lib-replace fixture the offset of a function inside its dynamic
 # linker, from the debug file libc6-dbg installs: the runtime image's, not
-# the build host's. arch.sh names the two, and none where the fixtures are
-# not built.
+# the build host's. arch.sh names the three, and none where the fixtures
+# are not built.
 copy_runtime_libc()
 {
 	local libc=$TEST_VM_ARCH_LIBC
 	local ld=$TEST_VM_ARCH_RTLD
+	local libcrypto=$TEST_VM_ARCH_LIBCRYPTO
 	local id debug
 
 	[[ -n "$libc" ]] || return 0
@@ -463,8 +465,9 @@ copy_runtime_libc()
 	mkdir -p "$FIXTURE_WORK/sysroot${libc%/*}"
 	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
 		download "$libc" "$FIXTURE_WORK/sysroot$libc" : \
-		download "$ld" "$FIXTURE_WORK/sysroot$ld" ||
-		die "cannot read $libc and $ld of $RUNTIME_IMAGE"
+		download "$ld" "$FIXTURE_WORK/sysroot$ld" : \
+		download "$libcrypto" "$FIXTURE_WORK/sysroot$libcrypto" ||
+		die "cannot read $libc, $ld and $libcrypto of $RUNTIME_IMAGE"
 	id="$(readelf -n "$FIXTURE_WORK/sysroot$ld" |
 		awk '/Build ID:/ { print $3; exit }')" ||
 		die "cannot read the build ID of $ld"
