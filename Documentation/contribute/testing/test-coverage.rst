@@ -597,6 +597,14 @@ unit tests offline with the pinned Rust toolchain.
        library's, on a thread that calls the first one first and on a
        thread that calls the second one first, and after the unload it
        runs the originals again and the library is gone.
+   * - ``t3128-lib-replace``
+     - A ``uprobe.multi.s`` upatch on the dynamic linker built with
+       ``--replace-lib`` installs its library sealed in
+       ``/run/shirudo-so``. A program then loads it in place of the
+       original for its ``DT_NEEDED`` entry and for ``dlopen()`` of the
+       soname and of an absolute path, with ``LD_LIBRARY_PATH`` or
+       ``LD_PRELOAD`` naming the original too, and after the unload it
+       loads the original again and the library is gone.
    * - ``t3131-plain-bpf-refused``
      - ``upatch load`` refuses an unsigned BPF object from ``build
        --bpf`` in its parse phase as ``parser_rejected`` with

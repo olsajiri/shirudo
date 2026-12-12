@@ -446,11 +446,15 @@ build_payload_in_container()
 }
 
 # The func-replace fixture bakes the offsets of the libc its target runs,
-# which is the runtime image's, not the build host's. arch.sh names that
-# libc, and none where the fixture is not built.
+# and the lib-replace fixture the offset of a function inside its dynamic
+# linker, from the debug file libc6-dbg installs: the runtime image's, not
+# the build host's. arch.sh names the two, and none where the fixtures are
+# not built.
 copy_runtime_libc()
 {
 	local libc=$TEST_VM_ARCH_LIBC
+	local ld=$TEST_VM_ARCH_RTLD
+	local id debug
 
 	[[ -n "$libc" ]] || return 0
 	# shellcheck source=testing/vm/guestfs.sh
@@ -458,8 +462,18 @@ copy_runtime_libc()
 	guestfs_setup
 	mkdir -p "$FIXTURE_WORK/sysroot${libc%/*}"
 	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
-		download "$libc" "$FIXTURE_WORK/sysroot$libc" ||
-		die "cannot read $libc of $RUNTIME_IMAGE"
+		download "$libc" "$FIXTURE_WORK/sysroot$libc" : \
+		download "$ld" "$FIXTURE_WORK/sysroot$ld" ||
+		die "cannot read $libc and $ld of $RUNTIME_IMAGE"
+	id="$(readelf -n "$FIXTURE_WORK/sysroot$ld" |
+		awk '/Build ID:/ { print $3; exit }')" ||
+		die "cannot read the build ID of $ld"
+	[[ ${#id} -gt 2 ]] || die "$ld of $RUNTIME_IMAGE has no build ID"
+	debug="/usr/lib/debug/.build-id/${id:0:2}/${id:2}.debug"
+	mkdir -p "$FIXTURE_WORK/sysroot${debug%/*}"
+	guestfs_run guestfish --ro -a "$RUNTIME_IMAGE" -i \
+		download "$debug" "$FIXTURE_WORK/sysroot$debug" ||
+		die "cannot read $debug, the debug file of $ld, of $RUNTIME_IMAGE"
 }
 
 command -v flock >/dev/null 2>&1 ||
