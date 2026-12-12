@@ -596,6 +596,15 @@ unit tests offline with the pinned Rust toolchain.
        ``openssl version`` and ``ssl.OPENSSL_VERSION`` of ``python3``
        then print the string of the library's function, and after the
        unload the version of libcrypto again and the library is gone.
+   * - ``t3126-lib-replace-zlib``
+     - A ``uprobe.multi.s`` upatch on the dynamic linker built with
+       ``--replace-lib`` ships a zlib linked from the distribution's
+       ``libz.a`` whose ``zlibVersion()`` returns its own string.
+       ``python3`` then maps ``/run/shirudo-so`` in place of the runtime
+       image's ``libz.so.1``, reports that string and compresses and
+       decompresses with the library, ``git`` commits and checks a
+       repository and ``ssh`` starts, and after the unload ``python3``
+       loads the zlib of the distribution again.
    * - ``t3127-func-replace-many``
      - A upatch built with two ``--replace-func`` attaches one
        ``uprobe.multi.s`` program to a test program and one to the

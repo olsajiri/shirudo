@@ -1802,6 +1802,55 @@ build_lib_replace_fixture()
 	)
 }
 
+# The zlib it ships is the build environment's libz.a linked as libz.so.1,
+# with the symbol versions of the distribution's library, which the
+# programs that link it require, and the fixture's zlibVersion() in place
+# of the archive's. The archive is not built as position-independent code:
+# -Bsymbolic binds its references to its own data inside the library.
+build_lib_replace_zlib_fixture()
+{
+	local ld=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+	local libz=/usr/lib/x86_64-linux-gnu/libz
+	local keys_dir="$1"
+
+	[ -s "$FIXTURE_WORK/sysroot$ld" ] || return 0
+	[ -s "$libz.a" ] && [ -s "$libz.so.1" ] || return 0
+	readelf --dyn-syms -W "$libz.so.1" |
+		awk '$7 != "UND" && $8 ~ /@@ZLIB_/ {
+			split($8, a, "@@")
+			syms[a[2]] = syms[a[2]] " " a[1] ";"
+		}
+		END { for (v in syms) printf "%s {%s };\n", v, syms[v] }' |
+		LC_ALL=C sort >"$FIXTURE_WORK/zlib-replacement.map"
+	"${CC:-cc}" -O2 -fPIC -shared -Wl,-Bsymbolic -Wl,-soname,libz.so.1 \
+		-Wl,--version-script="$FIXTURE_WORK/zlib-replacement.map" \
+		-Wl,--allow-multiple-definition \
+		-o "$FIXTURE_WORK/zlib-replacement.so" \
+		"$REPO_ROOT/testing/fixtures/zlib-version-replacement.c" \
+		-Wl,--whole-archive "$libz.a" -Wl,--no-whole-archive
+	(
+		cd "$REPO_ROOT"
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			"$REPO_ROOT/upatches/lib-replace/lib-replace.bpf.c" \
+			-o "$TMP_DIR/fixtures/shirudo-test-lib-replace-zlib.upatch" \
+			--name shirudo-test-lib-replace-zlib \
+			--vmlinux "$REPO_ROOT/vendor/linux/vmlinux.h" \
+			--extra-cflags "-I$REPO_ROOT/vendor/libbpf" \
+			--replace-lib "$FIXTURE_WORK/zlib-replacement.so" \
+			--sysroot "$FIXTURE_WORK/sysroot" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der" &&
+		"$REPO_ROOT/tools/shirudo-build/shirudo-build" \
+			--unload shirudo-test-lib-replace-zlib \
+			--payload-sha256 "$("$REPO_ROOT/shirudo" upatch info \
+				"$TMP_DIR/fixtures/shirudo-test-lib-replace-zlib.upatch" \
+				--json | python3 -c 'import json,sys; print(json.load(sys.stdin)["payload_sha256"])')" \
+			-o "$TMP_DIR/fixtures/shirudo-test-lib-replace-zlib.unload.upatch" \
+			--key "$keys_dir/signing_key.pem" \
+			--cert "$keys_dir/cert.der"
+	)
+}
+
 build_policy_labels_fixture()
 {
 	local source_dir="$FIXTURE_WORK/policy-labels"
@@ -2004,6 +2053,7 @@ queue_fixture build_func_replace_fixture "$FIXTURE_WORK/trusted"
 queue_fixture build_func_replace_many_fixture "$FIXTURE_WORK/trusted"
 queue_fixture build_func_replace_openssl_fixture "$FIXTURE_WORK/trusted"
 queue_fixture build_lib_replace_fixture "$FIXTURE_WORK/trusted"
+queue_fixture build_lib_replace_zlib_fixture "$FIXTURE_WORK/trusted"
 wait_fixture_jobs
 
 basic_payload="$($REPO_ROOT/shirudo upatch info \
