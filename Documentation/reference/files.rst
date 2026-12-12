@@ -353,10 +353,12 @@ carries ``/run`` from the initrd into the root file system.
      - ``upatch load``, ``init``
      - seal, ``0644`` in a ``0755`` directory
      - The library of a loaded upatch with an ``SLIB`` section, which a
-       uprobe of the upatch makes a process load. ``init`` makes and
-       labels ``/run/shirudo-so``, and a load writes the library in
-       place of one an earlier load left. Unload and purge remove it; a
-       process that loaded the library keeps its mapping.
+       uprobe of the upatch makes a process ``dlopen()``, or makes the
+       dynamic linker open in place of the library a process asks for.
+       ``init`` makes and labels ``/run/shirudo-so``, and a load writes
+       the library in place of one an earlier load left. Unload and
+       purge remove it; a process that loaded the library keeps its
+       mapping.
    * - ``/run/environment.d/shirudo.conf``
      - ``upatch load``, ``upatch unload``, ``init``
      - none, ``0644``

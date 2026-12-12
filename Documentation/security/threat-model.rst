@@ -40,7 +40,7 @@ Every entry has a stable ID that commits, issues and other pages cite:
      - Adversaries.
    * - T1 to T16
      - Threats shirudo addresses, each with a fact box.
-   * - R1 to R31
+   * - R1 to R32
      - Residual risks: known and bounded limits of the mechanisms.
    * - U1 to U20
      - Threats to resolve: gaps in the code that are not closed yet.
@@ -1996,6 +1996,19 @@ The uprobe finds libc in the process by file name, so a process that
 maps another file of that name, as one in a container does, is
 redirected into it (R31).
 
+A BPF upatch built with ``--replace-lib`` carries a library the same way
+and requires no build of libc. Its uprobe on the dynamic
+linker's ``_dl_map_new_object()`` replaces the name a process asks for
+with the installed path, which it writes to a read-only page with the
+same kfuncs, and its uprobe on ``_dl_new_object()`` has the linker
+record the library under the name the process asked for; neither calls
+anything in the process or enters code. The
+path and the ``DT_SONAME`` it matches are in the program's signed
+``.rodata``, and the path names the sealed file, so root can neither aim
+the uprobe at another file nor change the one it opens. The uprobe's
+build ID ties the offset to one build of ``ld.so``: the target refuses
+the load with ``binary_mismatch`` on another (R32).
+
 .. rst-class:: facts
 
 :Adversary: ADV-B, root on the target without the signing key
@@ -2009,7 +2022,7 @@ redirected into it (R31).
    ``SealRename``, ``SealSetattr``, ``SealXattr`` for the library
 :Tests: ``t3132``
 :Proofs: ``upatch-signed-sections``, ``upatch-binary-id``
-:Residual: R31
+:Residual: R31, R32
 
 Residual risks
 --------------
@@ -2949,6 +2962,27 @@ R31 A replaced function trusts the process's own mappings and runs an injected t
    replacement with every register and the stack as the caller left
    them. ``upatch get`` shows the resolutions that failed in the
    ``replace_errors`` map.
+
+R32 A replacement library takes the original's place in every new process
+   The uprobe of a ``--replace-lib`` upatch sends every process that
+   asks for the ``DT_SONAME`` to the shipped library, and the builder
+   checks no more than that the library has one. A library whose symbols
+   or versions differ from the original's fails in each process at
+   relocation time, on every program of the host that links it. The
+   uprobe reaches only loads after it attaches: a process that
+   already mapped the original keeps it, and static binaries and a
+   dynamic linker of another build, as one in a container image, never
+   see it. Each process keeps the one page the uprobe mapped for the
+   path, and the library stays mapped after an unload. A new glibc
+   build changes the build ID of ``ld.so``, after which the target
+   refuses to load the upatch until it is rebuilt against the new
+   build's debug file. The dynamic linker maps the library from
+   ``/run/shirudo-so``, which it cannot on a host that mounts ``/run``
+   ``noexec``, and no load checks for that: every program that asks for
+   the ``DT_SONAME`` then fails to start until the unload, and the
+   ``dlopen()`` of a function-replacing upatch fails, which leaves the
+   function as it is. ``upatch get`` shows the loads given the library
+   and the ones that failed in the ``replace_counts`` map.
 
 U1 Verification passes without a pinned key or an expected state
    :Affects: ``shirudo attest verify``.
