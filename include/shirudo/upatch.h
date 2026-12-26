@@ -78,7 +78,9 @@ BUILD_BUG_ON(sizeof(struct upatch_header) != UPATCH_HEADER_SIZE);
  * carries decoders when its programs declare any. A Java upatch carries
  * its payload type, which the header's type must match, and a Java LOAD
  * its agent .jar. A config LOAD carries its binding to the base whose
- * outer map takes its .rodata, and no programs.
+ * outer map takes its .rodata, and no programs. A BPF LOAD whose uprobe
+ * makes a process load a shared library carries that library, byte for
+ * byte, which the target installs for it.
  */
 #define UPATCH_SIGNED_TRAILER_MAGIC	0x52544753u	/* "SGTR" le */
 #define UPATCH_SIGNED_VERSION		1u
@@ -93,6 +95,7 @@ enum upatch_section_tag {
 	UPATCH_SECTION_TYPE	= 0x50595450u,	/* "PTYP" le */
 	UPATCH_SECTION_JAR	= 0x4156414au,	/* "JAVA" le */
 	UPATCH_SECTION_CONFIG	= 0x47464355u,	/* "UCFG" le */
+	UPATCH_SECTION_SO	= 0x42494c53u,	/* "SLIB" le */
 };
 
 #define UPATCH_POLICY_LABELS_MAGIC	0x4c504853u	/* "SHPL" le */

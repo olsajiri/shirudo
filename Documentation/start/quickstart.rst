@@ -396,6 +396,7 @@ VM enrolled its certificate. You sign with that key on the host.
         Name:                  basic
         Attach metadata:       176 bytes
         Java agent jar:        none
+        Library:               none
         Unload payload:        none
 
       Decoders (0):

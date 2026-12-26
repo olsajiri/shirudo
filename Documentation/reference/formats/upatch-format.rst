@@ -357,10 +357,17 @@ Section tags
      - 288
      - The binding of a config upatch to its base, see `UCFG section`_.
        Present in a load artifact that ``shirudo build --config-base``
-       made, never beside ``SHPL``.
+       made, never beside ``SHPL`` or ``SLIB``.
+   * - ``SLIB``
+     - ``0x42494c53``
+     - variable, non-zero
+     - The shared library a uprobe makes a process load, byte for byte.
+       Present in a BPF load artifact that ships one. On load the target
+       writes it sealed to ``/run/shirudo-so/<upatch>.so`` before a
+       uprobe attaches; unload and purge remove it.
 
 For a BPF payload the writer emits ``NAME``, then ``UNLD`` for an unload
-directive, or ``UPGM`` and optional ``DCDB``, ``SHPL`` and ``UCFG``
+directive, or ``UPGM`` and optional ``DCDB``, ``SHPL``, ``UCFG`` and ``SLIB``
 sections for a load artifact. For a Java payload it emits ``NAME`` and
 ``PTYP``, then ``UNLD`` for an unload directive or ``JAVA`` for a load
 artifact.
@@ -1070,10 +1077,11 @@ unload later refuses for the section it lacks, and
 #. Each entry has ``reserved`` 0 and a section that ends at or before
    ``dir_off``.
 #. Each tag is ``NAME``, ``UPGM``, ``UNLD``, ``DCDB``, ``SHPL``, ``PTYP``,
-   ``JAVA`` or ``UCFG``, and appears at most once, and ``UCFG`` not with
-   ``SHPL``, ``UNLD``, ``PTYP`` or ``JAVA``.
+   ``JAVA``, ``UCFG`` or ``SLIB``, and appears at most once, and ``UCFG``
+   not with ``SHPL``, ``UNLD``, ``PTYP``, ``JAVA`` or ``SLIB``.
 #. ``NAME`` is 256 bytes and contains a NUL. ``UPGM`` is not empty.
-   ``UNLD`` is 32 bytes. ``PTYP`` is 4 bytes. ``JAVA`` is not empty.
+   ``UNLD`` is 32 bytes. ``PTYP`` is 4 bytes. ``JAVA`` and ``SLIB`` are
+   not empty.
 #. ``DCDB`` has magic ``DCDB``, version 1, at least one entry, all entries
    inside the section, NUL-terminated strings, non-zero ``language``,
    ``api_version``, ``input_format`` and ``export_signal``, and each source

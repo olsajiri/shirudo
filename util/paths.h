@@ -42,6 +42,12 @@
 #define JAVA_UNASKED_PATH	JAVA_DIR "/unasked"
 /* Beside <name>.jar: the shield is held back from the JVMs that ran before its load. */
 #define JAVA_HELD_SUFFIX	".held"
+/*
+ * The shared libraries of the loaded upatches that carry one, which boot
+ * restore writes again each boot. Every process the uprobe of such a
+ * upatch reaches opens its library, so it lives outside the state root.
+ */
+#define UPATCH_SO_DIR		"/run/shirudo-so"
 #define JAVA_ENV_DIR		"/run/environment.d"
 #define JAVA_ENV_PATH		JAVA_ENV_DIR "/shirudo.conf"
 #define LOCKS_DIR		VAR_LIB "/locks"
@@ -277,6 +283,19 @@ int upatch_pin_path(char *out, size_t cap, const char *name, ...) __sentinel;
 
 /* dir, a slash and name: 0, or -ENAMETOOLONG with out empty. */
 int path_join(char *out, size_t cap, const char *dir, const char *name);
+
+/**
+ * upatch_so_path() - where the target installs the library of a upatch
+ * @out: the path
+ * @cap: size of @out
+ * @upatch: name of the upatch
+ *
+ * The builder writes the same path into the .rodata of the program that
+ * makes a process load the library.
+ *
+ * Return: 0, or -ENAMETOOLONG with @out empty.
+ */
+int upatch_so_path(char *out, size_t cap, const char *upatch);
 
 bool path_exists(const char *path);
 

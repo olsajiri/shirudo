@@ -349,6 +349,14 @@ carries ``/run`` from the initrd into the root file system.
        as it stands and removes it. Also written by the next upatch
        command when one stopped before that left the index behind the
        loaded upatches. Removed with ``java-agent``.
+   * - ``/run/shirudo-so/<upatch>.so``
+     - ``upatch load``, ``init``
+     - seal, ``0644`` in a ``0755`` directory
+     - The library of a loaded upatch with an ``SLIB`` section, which a
+       uprobe of the upatch makes a process load. ``init`` makes and
+       labels ``/run/shirudo-so``, and a load writes the library in
+       place of one an earlier load left. Unload and purge remove it; a
+       process that loaded the library keeps its mapping.
    * - ``/run/environment.d/shirudo.conf``
      - ``upatch load``, ``upatch unload``, ``init``
      - none, ``0644``
@@ -541,7 +549,8 @@ Extended attributes
      - Value and rules
    * - ``security.bpf.shirudo``
      - Every regular file and directory of shirudo's writable state:
-       ``/var/lib/shirudo``, ``/run/shirudo``, ``/run/shirudo-java``.
+       ``/var/lib/shirudo``, ``/run/shirudo``, ``/run/shirudo-java``,
+       ``/run/shirudo-so``.
      - 64 lowercase hex characters, the SHA-256 of the attribute name,
        the same on every build. The seal treats any value as the label.
        Only a task with runtime authority may set it (``SealLabel``).

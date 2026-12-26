@@ -51,6 +51,7 @@
 #include "util/jar.h"
 #include "util/java_agent.h"
 #include "util/java_attach.h"
+#include "util/upatch_so.h"
 #include "util/json.h"
 #include "util/kernel_abi.h"
 #include "util/identity.h"
@@ -485,7 +486,7 @@ static int cmd_upatch_info(int argc, const char **argv)
 	struct opt_parser p;
 	int opt, err, ret = 1;
 	bool json = false;
-	__u32 attach_len, jar_len;
+	__u32 attach_len, jar_len, library_len;
 
 	OPT_INIT(&p, "upatch info", upatch_info_opts, &upatch_info_help, argc,
 		 argv, 1);
@@ -527,6 +528,7 @@ static int cmd_upatch_info(int argc, const char **argv)
 	upatch_header_name(&u, name);
 	upatch_signed_attach(&u, &attach_len);
 	upatch_signed_jar(&u, &jar_len);
+	upatch_signed_so(&u, &library_len);
 	unload_payload = upatch_signed_unload_payload(&u);
 	is_config = upatch_signed_config(&u, &config);
 
@@ -562,6 +564,7 @@ static int cmd_upatch_info(int argc, const char **argv)
 		}
 		json_kv_int(&e, "attach_metadata_len", attach_len);
 		json_kv_int(&e, "jar_len", jar_len);
+		json_kv_int(&e, "library_len", library_len);
 		if (unload_payload) {
 			hex_encode(unload_payload, 32, payload_hex);
 			json_kv_string(&e, "unload_payload_sha256", payload_hex);
@@ -657,6 +660,10 @@ static int cmd_upatch_info(int argc, const char **argv)
 		printf("  %-22s %u bytes\n", "Java agent jar:", jar_len);
 	else
 		printf("  %-22s none\n", "Java agent jar:");
+	if (library_len)
+		printf("  %-22s %u bytes\n", "Library:", library_len);
+	else
+		printf("  %-22s none\n", "Library:");
 	if (unload_payload) {
 		printf("  %-22s ", "Unload payload:");
 		print_sha256_hex(unload_payload);
@@ -3442,6 +3449,40 @@ static int config_attach(const struct signed_load *sl)
 	return 0;
 }
 
+static void upatch_so_undo(const struct signed_load *sl)
+{
+	__u32 len;
+	int ret;
+
+	if (!upatch_signed_so(sl->u, &len))
+		return;
+	ret = upatch_so_remove(sl->upatch_name);
+	if (ret)
+		pr_warn("upatch load: cannot remove the library of %s: %s",
+			sl->upatch_name, strerror(-ret));
+}
+
+/*
+ * The library a uprobe makes a process load, in place before the uprobe
+ * attaches, so that the first hit finds it.
+ */
+static int upatch_so_prepare(const struct signed_load *sl)
+{
+	const void *so;
+	__u32 len;
+	int ret;
+
+	so = upatch_signed_so(sl->u, &len);
+	if (!so)
+		return 0;
+	ret = upatch_so_install(sl->upatch_name, so, len);
+	if (!ret)
+		return 0;
+	upatch_so_undo(sl);
+	rep_fail(sl->rep, "pin", "unknown", -ret, "cannot install the library");
+	return 1;
+}
+
 static int signed_load_run(struct signed_load *sl)
 {
 	const struct upatch *u = sl->u;
@@ -3456,11 +3497,15 @@ static int signed_load_run(struct signed_load *sl)
 		return 1;
 	if (sl->verify_only)
 		return 0;
+	if (upatch_so_prepare(sl))
+		return 1;
 	if (loader_ctx_alloc(sl) || loader_ctx_bind_policy_maps(sl) ||
 	    loader_run(sl) ||
 	    (sl->is_config ? config_attach(sl) :
-			     usdt_prepare(sl) || upatch_attach(sl)))
+			     usdt_prepare(sl) || upatch_attach(sl))) {
+		upatch_so_undo(sl);
 		return 1;
+	}
 
 	pin_upatch_maps(sl->cx->maps, u->hdr.nr_maps, sl->shared_policy_map_idx,
 			sl->shared_socket_policy_map_idx, sl->upatch_name);
@@ -4129,7 +4174,10 @@ static int remove_pin_dir(const char *name)
 		if (ret)
 			return ret;
 	}
-	return wipe_dir_flat(dir);
+	ret = wipe_dir_flat(dir);
+	if (!ret)
+		ret = upatch_so_remove(name);
+	return ret;
 }
 
 /*

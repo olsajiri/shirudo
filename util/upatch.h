@@ -63,6 +63,8 @@ struct upatch {
 	const __u8			*signed_jar;
 	__u32				signed_jar_len;
 	const __u8			*signed_config;	/* binding */
+	const __u8			*signed_so;
+	__u32				signed_so_len;
 };
 
 /* A struct upatch_config_binding in host order. */
@@ -172,6 +174,14 @@ bool upatch_signed_config(const struct upatch *u, struct upatch_config *out);
  * names a valid upatch and a map a upatch pins by its name.
  */
 bool upatch_config_parse(const void *p, size_t len, struct upatch_config *out);
+/**
+ * upatch_signed_so() - the shared library of a BPF load
+ * @u: the upatch
+ * @len: size of the library
+ *
+ * Return: the library, or NULL where the upatch carries none.
+ */
+const void *upatch_signed_so(const struct upatch *u, __u32 *len);
 
 /*
  * A upatch name: [A-Za-z0-9._-]+ not starting with '.', so nothing that

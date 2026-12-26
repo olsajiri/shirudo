@@ -6,9 +6,9 @@
  * signature is checked, for data of LEN bytes, each length proofs.list
  * names, with one section where it can hold a name: util/upatch.c keeps
  * sections only behind a valid trailer that the directory ends at, each
- * inside the data and below the directory, the name terminated, none of a
- * directory with a reserved word set or a tag unknown or repeated, and no
- * length or count without them.
+ * inside the data and below the directory, the name terminated, the
+ * library not empty, none of a directory with a reserved word set or a
+ * tag unknown or repeated, and no length or count without them.
  */
 
 #define PROOF_MEMCHR_QUANTIFIED
@@ -48,6 +48,8 @@ static __u32 tag_bit(__u32 tag)
 		return 64;
 	case UPATCH_SECTION_CONFIG:
 		return 128;
+	case UPATCH_SECTION_SO:
+		return 256;
 	default:
 		return 0;
 	}
@@ -75,7 +77,7 @@ static bool kept_any(const struct upatch *u)
 	return u->signed_name || u->signed_attach ||
 	       u->signed_unload_payload || u->signed_policy_labels ||
 	       u->decoder_blob || u->signed_type || u->signed_jar ||
-	       u->signed_config;
+	       u->signed_config || u->signed_so;
 }
 
 static void forgotten(const struct upatch *u)
@@ -85,7 +87,8 @@ static void forgotten(const struct upatch *u)
 			 !u->nr_decoders &&
 			 !u->signed_policy_map_idx &&
 			 !u->signed_socket_policy_map_idx &&
-			 !u->signed_jar_len,
+			 !u->signed_jar_len &&
+			 !u->signed_so_len,
 			 "no length, count or map without a section");
 }
 
@@ -148,6 +151,10 @@ void harness(void)
 			  below(&u, u.signed_jar, u.signed_jar_len, dir_off)),
 			 "a jar below the directory");
 	__CPROVER_assert(!u.signed_config, "no config binding without a map");
+	__CPROVER_assert(!u.signed_so ||
+			 (u.signed_so_len &&
+			  below(&u, u.signed_so, u.signed_so_len, dir_off)),
+			 "a library below the directory");
 	__CPROVER_assert(!u.signed_policy_labels, "no policy labels");
 	__CPROVER_assert(!u.decoder_blob ||
 			 (u.nr_decoders &&

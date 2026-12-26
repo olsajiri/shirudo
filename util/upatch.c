@@ -308,6 +308,8 @@ static void forget_signed_sections(struct upatch *u)
 	u->signed_jar = NULL;
 	u->signed_jar_len = 0;
 	u->signed_config = NULL;
+	u->signed_so = NULL;
+	u->signed_so_len = 0;
 }
 
 /*
@@ -426,6 +428,13 @@ static void parse_signed_sections(struct upatch *u)
 				goto reject;
 			u->signed_config = data + off;
 			break;
+		case UPATCH_SECTION_SO:
+			bit = 256;
+			if (len == 0)
+				goto reject;
+			u->signed_so = data + off;
+			u->signed_so_len = len;
+			break;
 		default:
 			goto reject;
 		}
@@ -435,7 +444,7 @@ static void parse_signed_sections(struct upatch *u)
 	}
 	if (u->signed_config &&
 	    (u->signed_policy_labels || u->signed_unload_payload ||
-	     u->signed_type || u->signed_jar))
+	     u->signed_type || u->signed_jar || u->signed_so))
 		goto reject;
 	return;
 reject:
@@ -679,6 +688,14 @@ bool upatch_signed_config(const struct upatch *u, struct upatch_config *out)
 		return false;
 	return upatch_config_parse(u->signed_config,
 				   sizeof(struct upatch_config_binding), out);
+}
+
+const void *upatch_signed_so(const struct upatch *u, __u32 *len)
+{
+	bool bpf = u->map && u->hdr.type == UPATCH_TYPE_SIGNED_BPF;
+
+	*len = bpf ? u->signed_so_len : 0;
+	return bpf ? u->signed_so : NULL;
 }
 
 bool upatch_has_decoders(const struct upatch *u)

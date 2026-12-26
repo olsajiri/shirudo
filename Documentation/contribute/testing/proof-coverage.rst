@@ -1461,9 +1461,9 @@ upatch format, metadata and writers
      - Sections kept only behind a valid trailer, the directory ending
        where the trailer begins, so that the signed trailer gives the
        length of the data, each section inside the data below the
-       directory; none of a directory with a reserved word set or a tag
-       unknown or repeated; no ``CONFIG`` binding without a map; nothing
-       kept on refusal
+       directory, the library not empty; none of a directory with a
+       reserved word set or a tag unknown or repeated; no ``CONFIG``
+       binding without a map; nothing kept on refusal
    * - ``upatch-config-binding``
      - ``upatch_config_parse()``, ``config_section_valid()`` and the
        ``UCFG`` rules of ``parse_signed_sections()``
@@ -1476,8 +1476,8 @@ upatch format, metadata and writers
        terminated map name a upatch pins; a valid binding makes a valid
        section exactly when its map index is below the map count and 64
        in a upatch without programs, and is kept only then and without
-       policy labels, an unload digest, a payload type or a jar, and it
-       is the section the directory names
+       policy labels, an unload digest, a payload type, a jar or a
+       library, and it is the section the directory names
    * - ``upatch-signed-name``
      - The ``NAME`` and ``DECODERS`` sections of
        ``parse_signed_sections()``
@@ -2742,7 +2742,7 @@ a proof covers.
        :src:`util/tamper.c`, :src:`util/upatch_files.c`,
        :src:`util/upatch_maps.c`,
        :src:`util/upatch_pins.c`, :src:`util/upatch_resolve.c`,
-       :src:`util/upatch_verify.c`,
+       :src:`util/upatch_so.c`, :src:`util/upatch_verify.c`,
        :src:`tools/shirudo-build/uprobe-source.c`
      - Mostly calls into the kernel, which CBMC has no body for: files,
        extended attributes, mounts, the device mapper, keyrings,
